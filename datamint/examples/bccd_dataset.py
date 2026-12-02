@@ -1,4 +1,3 @@
-import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8,8 +7,6 @@ from datamint.entities import Project
 from datamint.entities.annotations import BoxAnnotation
 
 from . import _common, _download
-
-_LOGGER = logging.getLogger(__name__)
 
 _BCCD_URL = 'https://github.com/Shenggan/BCCD_Dataset/archive/refs/heads/master.zip'
 _DATASET_NAME = 'BCCD Detection Example'
@@ -57,17 +54,18 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
     """
     api = api or Api()
 
-    proj, already_existed = _common.get_or_create_project(project_name, _DESCRIPTION, api)
-    if already_existed:
-        _LOGGER.warning(f"Project '{project_name}' already exists. Skipping data population.")
-        _common.print_skip_summary(_DATASET_NAME, proj)
-        return proj
+    existing = _common.get_existing_project(project_name, _DATASET_NAME, api)
+    if existing is not None:
+        return existing
 
     data_dir = _download.download_and_extract(_BCCD_URL, 'bccd')
     images_dir = data_dir / 'BCCD_Dataset-master' / 'BCCD' / 'JPEGImages'
     annots_dir = data_dir / 'BCCD_Dataset-master' / 'BCCD' / 'Annotations'
 
     image_files = sorted(images_dir.glob('*.jpg'))
+    if not image_files:
+        raise FileNotFoundError(f'No BCCD images found in {images_dir}. '
+                                f'Delete {data_dir} to download the dataset again.')
     samples = []
     for img_path in image_files:
         xml_path = annots_dir / img_path.with_suffix('.xml').name
@@ -76,6 +74,7 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
             boxes=_parse_voc_xml(xml_path) if xml_path.exists() else [],
         ))
 
+    proj = api.projects.create(name=project_name, description=_DESCRIPTION, exists_ok=True)
     resource_ids = api.resources.upload_resources(
         [str(s.image_path) for s in samples],
         tags=['bccd'],

@@ -1,11 +1,7 @@
-import logging
-
 from datamint import Api
 from datamint.entities import Project
 
 from . import _common, _download
-
-_LOGGER = logging.getLogger(__name__)
 
 _BUSI_KAGGLE_HANDLE = 'sabahesaraki/breast-ultrasound-images-dataset'
 _DATASET_NAME = 'BUSI Segmentation Example'
@@ -21,10 +17,8 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
     """
     api = api or Api()
 
-    existing = api.projects.get_by_name(project_name)
+    existing = _common.get_existing_project(project_name, _DATASET_NAME, api)
     if existing is not None:
-        _LOGGER.warning(f"Project '{project_name}' already exists. Skipping data population.")
-        _common.print_skip_summary(_DATASET_NAME, existing)
         return existing
 
     data_dir = _download.download_kaggle(_BUSI_KAGGLE_HANDLE, 'busi')
@@ -43,7 +37,6 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
         raise FileNotFoundError(f'No BUSI images found in {base_dir}. '
                                 f'Delete {data_dir} to download the dataset again.')
 
-    # created only after the data is ready, so a failed download doesn't leave an empty project behind
     proj = api.projects.create(name=project_name, description=_DESCRIPTION, exists_ok=True)
 
     # normal images have no lesion mask; masks are named 'benign' or 'malignant'.

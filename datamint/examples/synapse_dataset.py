@@ -1,5 +1,3 @@
-import logging
-
 import nibabel as nib
 import numpy as np
 
@@ -7,8 +5,6 @@ from datamint import Api
 from datamint.entities import Project
 
 from . import _common, _download
-
-_LOGGER = logging.getLogger(__name__)
 
 _SYNAPSE_KAGGLE_HANDLE = 'dogcdt/synapse'
 _DATASET_NAME = 'Synapse Segmentation Example'
@@ -76,14 +72,17 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
     """
     api = api or Api()
 
-    proj, already_existed = _common.get_or_create_project(project_name, _DESCRIPTION, api)
-    if already_existed:
-        _LOGGER.warning(f"Project '{project_name}' already exists. Skipping data population.")
-        _common.print_skip_summary(_DATASET_NAME, proj)
-        return proj
+    existing = _common.get_existing_project(project_name, _DATASET_NAME, api)
+    if existing is not None:
+        return existing
 
     data_dir = _download.download_kaggle(_SYNAPSE_KAGGLE_HANDLE, 'synapse')
     image_paths, label_paths = _convert_to_nifti(data_dir)
+    if not image_paths:
+        raise FileNotFoundError(f'No Synapse volumes found in {data_dir}. '
+                                f'Delete {data_dir} to download the dataset again.')
+
+    proj = api.projects.create(name=project_name, description=_DESCRIPTION, exists_ok=True)
 
     # Uploading the labels with the resources links them to the project's worklist.
     api.resources.upload_resources(
