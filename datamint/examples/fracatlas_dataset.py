@@ -1,3 +1,5 @@
+import csv
+
 import requests
 
 from datamint import Api, configs
@@ -39,12 +41,16 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
 
     fractured_dir = next(data_dir.rglob('Fractured'), None)
     non_fractured_dir = next(data_dir.rglob('Non_fractured'), None)
-    if fractured_dir is None or non_fractured_dir is None:
+    csv_path = next(data_dir.rglob('dataset.csv'), None)
+    if fractured_dir is None or non_fractured_dir is None or csv_path is None:
         raise FileNotFoundError(f'No FracAtlas images found in {data_dir}. '
                                 f'Delete {data_dir} to download the dataset again.')
 
-    fractured_paths = sorted(p for p in fractured_dir.iterdir() if p.is_file())
-    non_fractured_paths = sorted(p for p in non_fractured_dir.iterdir() if p.is_file())
+    # dataset.csv is the source of the labels
+    with open(csv_path) as f:
+        rows = list(csv.DictReader(f))
+    fractured_paths = sorted(fractured_dir / r['image_id'] for r in rows if r['fractured'] == '1')
+    non_fractured_paths = sorted(non_fractured_dir / r['image_id'] for r in rows if r['fractured'] == '0')
 
     proj = api.projects.create(name=project_name, description=_DESCRIPTION, exists_ok=True)
 
