@@ -17,12 +17,15 @@ class EfficientNetV2Trainer(ImageClassificationTrainer):
     Default model: **EfficientNetV2-S** pretrained on ImageNet at 384×384.
     
     Args:
-        architecture: ``timm`` model name. Defaults to ``'efficientnetv2_s'``.
-            Other valid choices: ``'efficientnetv2_m'``, ``'efficientnetv2_l'``,
-            ``'efficientnetv2_xl'``, ``'efficientnetv2_rw_t'``.
+        architecture: ``timm`` model name. Defaults to ``'tf_efficientnetv2_s'``.
+            Other choices with pretrained weights: ``'tf_efficientnetv2_m'``, ``'tf_efficientnetv2_l'``,
+            ``'tf_efficientnetv2_xl'``, ``'tf_efficientnetv2_b0'`` to ``'tf_efficientnetv2_b3'``,
+            ``'efficientnetv2_rw_t'``, ``'efficientnetv2_rw_s'``, ``'efficientnetv2_rw_m'``.
+            ``'efficientnetv2_s'``/``'_m'``/``'_l'``/``'_xl'`` have no pretrained weights in ``timm``,
+            so they only work with ``pretrained=False``.
         image_size: Target image size ``(H, W)`` or a single int for square
-            images. Defaults to ``384``, the resolution EfficientNetV2-S was
-            trained at.
+            images. Defaults to ``384``, the resolution the EfficientNetV2-S
+            pretrained weights were evaluated at.
 
     Example::
 
@@ -33,7 +36,7 @@ class EfficientNetV2Trainer(ImageClassificationTrainer):
     def __init__(
         self,
         *,
-        architecture: str = 'efficientnetv2_s',
+        architecture: str = 'tf_efficientnetv2_s',
         image_size: int | tuple[int, int] = 384,
         **kwargs: Any,
     ) -> None:

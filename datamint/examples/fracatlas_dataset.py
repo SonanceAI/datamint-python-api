@@ -1,4 +1,4 @@
-import logging
+import csv
 
 import requests
 
@@ -7,8 +7,6 @@ from datamint.entities import Project
 from datamint.entities.annotations import CategoryAnnotation
 
 from . import _common, _download
-
-_LOGGER = logging.getLogger(__name__)
 
 _FIGSHARE_ARTICLE_URL = 'https://api.figshare.com/v2/articles/22363012'
 _DATASET_NAME = 'FracAtlas Classification Example'
@@ -30,11 +28,9 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
     """
     api = api or Api()
 
-    proj, already_existed = _common.get_or_create_project(project_name, _DESCRIPTION, api)
-    if already_existed:
-        _LOGGER.warning(f"Project '{project_name}' already exists. Skipping data population.")
-        _common.print_skip_summary(_DATASET_NAME, proj)
-        return proj
+    existing = _common.get_existing_project(project_name, _DATASET_NAME, api)
+    if existing is not None:
+        return existing
 
     if _download.is_cached('fracatlas'):
         data_dir = _download.cache_dir('fracatlas')
@@ -43,11 +39,20 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
         download_url = _get_download_url()
         data_dir = _download.download_and_extract(download_url, 'fracatlas')
 
-    fractured_dir = next(data_dir.rglob('Fractured'))
-    non_fractured_dir = next(data_dir.rglob('Non_fractured'))
+    fractured_dir = next(data_dir.rglob('Fractured'), None)
+    non_fractured_dir = next(data_dir.rglob('Non_fractured'), None)
+    csv_path = next(data_dir.rglob('dataset.csv'), None)
+    if fractured_dir is None or non_fractured_dir is None or csv_path is None:
+        raise FileNotFoundError(f'No FracAtlas images found in {data_dir}. '
+                                f'Delete {data_dir} to download the dataset again.')
 
-    fractured_paths = sorted(p for p in fractured_dir.iterdir() if p.is_file())
-    non_fractured_paths = sorted(p for p in non_fractured_dir.iterdir() if p.is_file())
+    # dataset.csv is the source of the labels
+    with open(csv_path) as f:
+        rows = list(csv.DictReader(f))
+    fractured_paths = sorted(fractured_dir / r['image_id'] for r in rows if r['fractured'] == '1')
+    non_fractured_paths = sorted(non_fractured_dir / r['image_id'] for r in rows if r['fractured'] == '0')
+
+    proj = api.projects.create(name=project_name, description=_DESCRIPTION, exists_ok=True)
 
     non_fractured_ids = api.resources.upload_resources(
         [str(p) for p in non_fractured_paths],

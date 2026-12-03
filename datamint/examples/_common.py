@@ -7,20 +7,19 @@ from datamint.entities import Project
 _LOGGER = logging.getLogger(__name__)
 
 
-def get_or_create_project(project_name: str,
-                          description: str,
-                          api: Api) -> tuple[Project, bool]:
-    """Return (project, already_existed).
+def get_existing_project(project_name: str,
+                         dataset_name: str,
+                         api: Api) -> Project | None:
+    """Return the project if it already exists (not modified), else None.
 
-    If a project with this name already exists, it is returned as-is (not modified).
-    Otherwise a new, empty project is created for the caller to populate.
+    Callers create the project only after the data is ready,
+    so a failed download doesn't leave an empty project behind.
     """
     existing = api.projects.get_by_name(project_name)
     if existing is not None:
-        return existing, True
-
-    proj = api.projects.create(name=project_name, description=description, exists_ok=True)
-    return proj, False
+        _LOGGER.warning(f"Project '{project_name}' already exists. Skipping data population.")
+        print_skip_summary(dataset_name, existing)
+    return existing
 
 
 def print_skip_summary(dataset_name: str, proj: Project) -> None:
