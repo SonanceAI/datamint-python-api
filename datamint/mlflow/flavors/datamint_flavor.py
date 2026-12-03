@@ -106,16 +106,30 @@ def _process_input_example(
 _DEPLOY_MODEL_PATH = '/opt/ml/model'
 
 
-def _datamint_requirement() -> tuple[str, Path | None]:
+def _datamint_requirement(bundle_wheel: bool = False) -> tuple[str, Path | None]:
     """Return (requirement_string, local_wheel_path_or_None).
 
-    When datamint is installed in editable mode the wheel is built locally so
-    it can be bundled directly into the model directory.  The requirement string
-    then references the ``file://`` path it will have inside the deploy container
-    after ``COPY model_dir/ /opt/ml/model``.
+    By default the model simply requires ``datamint==<version>`` and the deploy
+    container installs it from the configured package index.  Only when
+    *bundle_wheel* is ``True`` **and** datamint is installed in editable mode is
+    a wheel built locally and bundled into the model directory, so the deploy
+    container can install the exact local checkout instead of a published
+    release.
+
+    Args:
+        bundle_wheel: Build and bundle a local datamint wheel. Callers must opt
+            in explicitly; the default keeps the model environment reproducible
+            and avoids a slow build on every save.
+
+    Returns:
+        The requirement string and the wheel path to bundle (``None`` when no
+        wheel is bundled).
     """
     import importlib.metadata as _imeta
     import json as _json
+
+    if not bundle_wheel:
+        return f'datamint=={datamint.__version__}', None
 
     dist = _imeta.Distribution.from_name('datamint')
     direct_url_text = dist.read_text('direct_url.json')
@@ -125,6 +139,8 @@ def _datamint_requirement() -> tuple[str, Path | None]:
 
     info = _json.loads(direct_url_text)
     if not info.get('dir_info', {}).get('editable', False):
+        logger.debug("datamint wheel bundling requested but datamint is not installed "
+                     "in editable mode; using datamint==%s instead.", datamint.__version__)
         return f'datamint=={datamint.__version__}', None
 
     from urllib.parse import urlparse
@@ -162,15 +178,35 @@ def _build_datamint_wheel(source_dir: Path) -> tuple[str, Path | None]:
     wheel_dir = tmpdir / 'wheel'
     wheel_dir.mkdir(parents=True)
 
+    def _run(command: list[str]) -> tuple[bool, str]:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+        except FileNotFoundError as e:  # tool not installed
+            return False, str(e)
+        if result.returncode != 0:
+            return False, (result.stderr or result.stdout or '').strip()
+        return True, ''
+
     try:
         shutil.copytree(source_dir, build_src, ignore=_IGNORE, symlinks=False)
-        subprocess.run(
-            [sys.executable, '-m', 'pip', 'wheel', str(build_src), '--no-deps', '-w', str(wheel_dir)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except (subprocess.CalledProcessError, Exception) as e:
+        # `pip` is not always available in the active interpreter (uv-created
+        # venvs ship without it), so fall back to `uv build` when present.
+        attempts = [
+            ([sys.executable, '-m', 'pip', 'wheel', str(build_src), '--no-deps', '-w', str(wheel_dir)],
+             'pip'),
+            (['uv', 'build', '--wheel', '--no-build-logs', '-o', str(wheel_dir), str(build_src)],
+             'uv'),
+        ]
+        errors: list[str] = []
+        for command, tool in attempts:
+            ok, error = _run(command)
+            if ok:
+                logger.debug("Built datamint wheel with %s", tool)
+                break
+            errors.append(f'{tool}: {error}')
+        else:
+            raise RuntimeError('; '.join(errors))
+    except Exception as e:
         shutil.rmtree(tmpdir, ignore_errors=True)
         logger.warning(
             "Failed to build datamint wheel from %s: %s. "
@@ -198,12 +234,14 @@ def _build_datamint_wheel(source_dir: Path) -> tuple[str, Path | None]:
 def _resolve_requirements(
     pip_requirements,
     extra_pip_requirements,
+    bundle_datamint_wheel: bool = False,
 ) -> tuple[object, object, dict[str, str]]:
     """Return (pip_requirements, extra_pip_requirements, extra_artifacts).
 
     *extra_artifacts* maps artifact key -> local file path for any wheel files
     that must be copied into the model directory so pip can install them without
-    an MLflow client inside the Docker build.
+    an MLflow client inside the Docker build.  A datamint wheel is only included
+    when *bundle_datamint_wheel* is ``True``.
     """
     import medimgkit
 
@@ -215,7 +253,7 @@ def _resolve_requirements(
         except Exception:
             return req.split("==")[0].strip().lower()
 
-    datamint_req, datamint_wheel_path = _datamint_requirement()
+    datamint_req, datamint_wheel_path = _datamint_requirement(bundle_datamint_wheel)
 
     datamint_requirements = [
         datamint_req,
@@ -296,7 +334,17 @@ def save_model(datamint_model: BaseDatamintModel,
                metadata=None,
                model_config=None,
                streamable=None,
+               bundle_datamint_wheel: bool = False,
                **kwargs):
+    """Save *datamint_model* as an MLflow pyfunc model at *path*.
+
+    Args:
+        bundle_datamint_wheel: Build a wheel from the local datamint checkout
+            (when installed in editable mode) and bundle it into the model so
+            the deploy container installs that exact code. Off by default, which
+            makes the model depend on the published ``datamint==<version>``.
+        **kwargs: Forwarded to :func:`mlflow.pyfunc.save_model`.
+    """
     logger.debug(f"Saving DatamintModel to path: {path} "
                  f" class name: {datamint_model.__class__.__name__} "
                  f' has_input_example: {input_example is not None} ')
@@ -310,7 +358,7 @@ def save_model(datamint_model: BaseDatamintModel,
     model_config = model_config or {}
 
     pip_requirements, extra_pip_requirements, extra_artifacts = _resolve_requirements(
-        pip_requirements, extra_pip_requirements
+        pip_requirements, extra_pip_requirements, bundle_datamint_wheel
     )
     # Merge any bundled wheels (e.g. editable-install datamint) into the model
     # artifacts dict so MLflow copies them into the model directory.
@@ -430,8 +478,16 @@ def log_model(
     extra_pip_requirements=None,
     metadata=None,
     model_config=None,
+    bundle_datamint_wheel: bool = False,
     **kwargs
 ):
+    """Log *datamint_model* to the active MLflow run.
+
+    Args:
+        bundle_datamint_wheel: Build and bundle a local datamint wheel into the
+            model. See :func:`save_model`. Off by default.
+        **kwargs: Forwarded to :meth:`mlflow.models.model.Model.log`.
+    """
     return Model.log(
         artifact_path=None,
         datamint_model=datamint_model,
@@ -452,6 +508,7 @@ def log_model(
         metadata=metadata,
         model_config=model_config,
         infer_code_paths=infer_code_paths,
+        bundle_datamint_wheel=bundle_datamint_wheel,
         **kwargs
     )
 

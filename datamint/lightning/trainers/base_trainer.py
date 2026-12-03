@@ -74,6 +74,11 @@ class BaseTrainer(ABC):
         auto_deploy_adapter: When ``True``, auto-generate a
             :class:`~datamint.mlflow.flavors.model.DatamintModel`
             adapter after training.
+        bundle_datamint_wheel: When ``True``, build a wheel from the local
+            datamint checkout (editable installs only) and bundle it into the
+            logged model so the deploy container installs that exact code.
+            Off by default, which makes the model depend on the published
+            ``datamint==<version>``.
         trainer_kwargs: Extra keyword arguments forwarded to
             :class:`lightning.Trainer`.
         resume_from: Resume a previously paused run. Either the MLflow
@@ -100,6 +105,7 @@ class BaseTrainer(ABC):
         run_name: str | None = None,
         model_name: str | None = None,
         auto_deploy_adapter: bool = True,
+        bundle_datamint_wheel: bool = False,
         trainer_kwargs: dict[str, Any] | None = None,
         resume_from: str | None = None,
         **kwargs: Any,
@@ -125,6 +131,7 @@ class BaseTrainer(ABC):
         self.run_name = run_name
         self.model_name = model_name
         self.auto_deploy_adapter = auto_deploy_adapter
+        self.bundle_datamint_wheel = bundle_datamint_wheel
         self.trainer_kwargs = trainer_kwargs or {}
         self.trainer_kwargs.update(kwargs)
         self.resume_from = resume_from
@@ -580,6 +587,7 @@ class BaseTrainer(ABC):
             "model_name": model_name,
             "register_model_on": 'test',
             "log_model_metrics": True,
+            "bundle_datamint_wheel": self.bundle_datamint_wheel,
         }
         if checkpoint_cls is MLFlowDatamintModelCheckpoint:
             checkpoint_kwargs['annotation_specs'] = self._build_annotation_specs()

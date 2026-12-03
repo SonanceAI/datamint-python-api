@@ -63,6 +63,7 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
                  additional_metadata: dict[str, Any] | None = None,
                  extra_pip_requirements: list[str] | None = None,
                  log_model_metrics: bool = True,
+                 bundle_datamint_wheel: bool = False,
                  **kwargs):
         """
         Args:
@@ -80,6 +81,10 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
                 with the MLFlow model.
             log_model_metrics (bool): If True, automatically log test metrics to the MLflow
                 LoggedModel entity after testing. Requires MLflow 3.x. Defaults to True.
+            bundle_datamint_wheel (bool): If True, build a wheel from the local
+                datamint checkout (editable installs only) and bundle it into the
+                model. Off by default so the model depends on the published
+                ``datamint==<version>``.
             **kwargs: Keyword arguments for ModelCheckpoint.
         """
         ensure_mlflow_configured()
@@ -110,6 +115,7 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
         self.code_paths = code_paths
         self.additional_metadata = additional_metadata or {}
         self.extra_pip_requirements = extra_pip_requirements or []
+        self.bundle_datamint_wheel = bundle_datamint_wheel
         self._last_registered_state_hash: str | None = None
         self._has_been_trained: bool = False
         self._signature_forward_wrapped: bool = False
@@ -711,6 +717,7 @@ class MLFlowDatamintModelCheckpoint(_BaseMLFlowModelCheckpoint):
             run_id=run_id,
             extra_pip_requirements=self._build_requirements(),
             code_paths=self.code_paths,
+            bundle_datamint_wheel=self.bundle_datamint_wheel,
         )
 
         self._finalize_logged_model(modelinfo, run_id, model=model)

@@ -281,6 +281,7 @@ class ModelsApi(BaseApi):
                   input_example: 'ModelInputExample | None' = None,
                   pip_requirements: 'Sequence[str] | None' = None,
                   extra_pip_requirements: 'Sequence[str] | None' = None,
+                  bundle_datamint_wheel: bool = False,
                   ) -> Model:
         """Log a model to the Datamint model registry, opening its own MLflow run.
 
@@ -313,6 +314,10 @@ class ModelsApi(BaseApi):
             pip_requirements: Exact pip requirements for the model environment.
             extra_pip_requirements: Additional pip requirements on top of the
                 inferred defaults.
+            bundle_datamint_wheel: Build a wheel from the local datamint checkout
+                (editable installs only) and bundle it into the model, so the
+                deploy container installs that exact code instead of the
+                published ``datamint==<version>``. Off by default.
 
         Returns:
             The newly registered :class:`~.model_types.Model`.
@@ -348,6 +353,7 @@ class ModelsApi(BaseApi):
                     input_example=input_example,
                     pip_requirements=pip_requirements,
                     extra_pip_requirements=extra_pip_requirements,
+                    bundle_datamint_wheel=bundle_datamint_wheel,
                 )
             return self.get_by_name(model_name)
         finally:
