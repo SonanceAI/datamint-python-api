@@ -105,9 +105,7 @@ class Api:
             )
             mlflow_server_url = server_url
         else:
-            # INFO (not just DEBUG) so a misconfigured MLflow URL is visible by
-            # default in logs when troubleshooting tracking/registry issues.
-            _LOGGER.info("Derived MLflow server URL '%s' from API URL '%s'", mlflow_server_url, server_url)
+            _LOGGER.debug("Derived MLflow server URL '%s' from API URL '%s'", mlflow_server_url, server_url)
         self.mlflow_config = ApiConfig(
             server_url=mlflow_server_url,
             api_key=api_key,
