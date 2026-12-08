@@ -6,10 +6,11 @@ import os
 import re
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import IO, Literal, TypeAlias, overload
+from typing import IO, Any, Literal, TypeAlias, overload
 
 import aiohttp
 import httpx
@@ -33,7 +34,7 @@ from datamint.types import ImagingData
 from datamint.utils.date_utils import to_iso_date_str
 from datamint.utils.collection_utils import ChainedSequence
 
-from ..base_api import ApiConfig, BaseApi
+from ..base_api import _CONNECTOR_LIMIT, ApiConfig, BaseApi
 from ..entity_base_api import CreatableEntityApi, DeletableEntityApi
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,6 +54,40 @@ _HEAVY_UPLOAD_LIMIT = 4
 _HEAVY_UPLOAD_THRESHOLD = 50 * 1024 * 1024  # 50 MB
 # only one preparation runs at a time
 _DICOM_PREP_LOCK = threading.Lock()
+_LATERALITY_TAGS = ['ImageLaterality', 'FrameLaterality', 'Laterality']
+
+
+@dataclass
+class ResourceUploadItem:
+    """Per-resource specification for :meth:`ResourcesApi.bulk_upload` and :meth:`ResourcesApi.bulk_upload_async`.
+
+    Attributes:
+        file: File path, file-like object, ``pydicom.Dataset``, or a zero-argument
+            callable that lazily produces any of those inside the upload worker thread.
+            When a callable returns an IO object (e.g. ``BytesIO``), it is closed
+            automatically as soon as the upload finishes to keep memory bounded.
+        tags: Optional tags for this resource (merged with any method-level ``tags``).
+        metadata: Optional JSON metadata dict or path to a JSON metadata file.
+        mimetype: Optional MIME type override (falls back to method-level ``mimetype`` or auto-detection).
+        modality: Optional modality override (falls back to method-level ``modality``).
+        channel: Optional upload channel override (falls back to method-level ``channel``).
+        anonymize: Optional DICOM anonymization override (falls back to method-level ``anonymize``).
+        anonymize_retain_codes: Optional DICOM retain codes override.
+        mung_filename: Optional filename munging override.
+        publish: Optional publish flag override (forced ``True`` when ``publish_to`` is set).
+        segmentation_files: Optional segmentation files dict or sequence of file paths for this resource.
+    """
+    file: str | Path | IO | pydicom.Dataset | Callable[[], str | Path | IO | pydicom.Dataset]
+    tags: Sequence[str] | None = None
+    metadata: str | dict | None = None
+    mimetype: str | None = None
+    modality: str | None = None
+    channel: str | None = None
+    anonymize: bool | None = None
+    anonymize_retain_codes: Sequence[tuple] | None = None
+    mung_filename: Sequence[int] | Literal['all'] | None = None
+    publish: bool | None = None
+    segmentation_files: dict | Sequence[str] | None = None
 
 
 def _infinite_gen(x):
@@ -259,18 +294,30 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                                              annotation_type=annotation_type)
 
     @staticmethod
-    def __process_files_parameter(file_path: str | Sequence[str | IO | pydicom.Dataset]
-                                  ) -> Sequence[str | IO]:
+    def __process_files_parameter(
+        file_path: str | Sequence[str | Path | IO | pydicom.Dataset],
+        *,
+        serialize_datasets: bool = False,
+    ) -> Sequence[str | Path | IO | pydicom.Dataset]:
         """
-        Process the file_path parameter to ensure it is a list of file paths or IO objects.
+        Process the file_path parameter to ensure it is a sequence of file paths, IO objects,
+        or pydicom Datasets without eagerly materializing lazy sequences.
         """
         if isinstance(file_path, str) and os.path.isdir(file_path):
             return [f'{file_path}/{f}' for f in os.listdir(file_path) if os.path.isfile(f'{file_path}/{f}')]
 
-        processed_files = []
+        # Preserve lazy sequences (e.g. AssembledDICOMsResult, ChainedSequence)
+        if not isinstance(file_path, (list, tuple)):
+            return file_path
+
+        if not serialize_datasets:
+            return file_path
+
+        processed_files: list[str | Path | IO | pydicom.Dataset] = []
         for item in file_path:
             if isinstance(item, pydicom.Dataset):
-                processed_files.append(to_bytesio(item, item.filename))
+                fname = getattr(item, 'filename', None) or 'dicom.dcm'
+                processed_files.append(to_bytesio(item, fname))
             else:
                 processed_files.append(item)
         return processed_files
@@ -329,7 +376,44 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         return files_path, assembled, mapping_idx
 
     @staticmethod
-    def _prepare_dicom(file_path: str | IO,
+    def _read_dicom_laterality(file_path: str | Path | IO) -> str | None:
+        """Read only the laterality header tags from a DICOM without loading pixel data."""
+        with _DICOM_PREP_LOCK:
+            if is_io_object(file_path):
+                start_pos = file_path.tell()
+                try:
+                    ds = pydicom.dcmread(
+                        file_path,
+                        stop_before_pixels=True,
+                        specific_tags=_LATERALITY_TAGS,
+                    )
+                finally:
+                    file_path.seek(start_pos)
+            else:
+                ds = pydicom.dcmread(
+                    file_path,
+                    stop_before_pixels=True,
+                    specific_tags=_LATERALITY_TAGS,
+                )
+            return dicom_utils.get_dicom_laterality(ds)
+
+    @staticmethod
+    def _prepare_dicom_dataset(
+        ds: pydicom.Dataset,
+        filename: str,
+        anonymize: bool,
+        anonymize_retain_codes: Sequence[tuple],
+    ) -> tuple[io.BytesIO, str | None]:
+        """Optionally anonymize and serialize an already-loaded ``pydicom.Dataset`` once."""
+        with _DICOM_PREP_LOCK:
+            if anonymize:
+                _LOGGER.info(f"Anonymizing {filename}")
+                ds = anonymize_dicom(ds, retain_codes=anonymize_retain_codes)
+            lat = dicom_utils.get_dicom_laterality(ds)
+            return to_bytesio(ds, filename), lat
+
+    @staticmethod
+    def _prepare_dicom(file_path: str | Path | IO,
                        filename: str,
                        anonymize: bool,
                        anonymize_retain_codes: Sequence[tuple]) -> tuple[io.BytesIO, str | None]:
@@ -344,7 +428,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             return to_bytesio(ds, filename), lat
 
     async def _upload_single_resource_async(self,
-                                            file_path: str | IO,
+                                            file_path: str | Path | IO | pydicom.Dataset,
                                             mimetype: str | None = None,
                                             anonymize: bool = False,
                                             anonymize_retain_codes: Sequence[tuple] = [],
@@ -356,16 +440,26 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                                             publish: bool = False,
                                             metadata_file: str | dict | None = None,
                                             upload_slot: _UploadSlot | None = None,
+                                            *,
+                                            use_semaphore: bool = True,
+                                            close_io_on_finish: bool = True,
                                             ) -> str:
         if tags is None:
             tags = []
-        if is_io_object(file_path):
-            source_filepath = os.path.abspath(os.path.expanduser(file_path.name))
+        is_dataset = isinstance(file_path, pydicom.Dataset)
+        if is_dataset:
+            raw_name = getattr(file_path, 'filename', None) or 'dicom.dcm'
+            source_filepath = os.path.abspath(os.path.expanduser(str(raw_name)))
+            filename = os.path.basename(source_filepath)
+        elif is_io_object(file_path):
+            raw_name = getattr(file_path, 'name', None) or 'file'
+            source_filepath = os.path.abspath(os.path.expanduser(str(raw_name)))
             filename = os.path.basename(source_filepath)
         else:
-            source_filepath = os.path.abspath(os.path.expanduser(file_path))
+            file_path_str = str(file_path)
+            source_filepath = os.path.abspath(os.path.expanduser(file_path_str))
             filename = os.path.basename(source_filepath)
-            if not os.path.exists(file_path):
+            if not os.path.exists(file_path_str):
                 raise FileNotFoundError(f"File not found: {file_path}")
 
         if session is not None and not isinstance(session, aiohttp.ClientSession):
@@ -384,16 +478,20 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             filename = new_filename
 
         if not mimetype or mimetype == DEFAULT_MIME_TYPE:
-            mimetype_list, ext = guess_typez(file_path, use_magic=False)
-            for mime in mimetype_list:
-                if mime in NIFTI_MIMES:
-                    mimetype = DEFAULT_NIFTI_MIME
-                    break
+            if is_dataset:
+                mimetype = 'application/dicom'
             else:
-                if ext == '.nii.gz' or filename.lower().endswith('nii.gz'):
-                    mimetype = DEFAULT_NIFTI_MIME
+                probe_target = str(file_path) if isinstance(file_path, Path) else file_path
+                mimetype_list, ext = guess_typez(probe_target, use_magic=False)
+                for mime in mimetype_list:
+                    if mime in NIFTI_MIMES:
+                        mimetype = DEFAULT_NIFTI_MIME
+                        break
                 else:
-                    mimetype = mimetype_list[-1] if mimetype_list and mimetype_list[-1] else DEFAULT_MIME_TYPE
+                    if ext == '.nii.gz' or filename.lower().endswith('nii.gz'):
+                        mimetype = DEFAULT_NIFTI_MIME
+                    else:
+                        mimetype = mimetype_list[-1] if mimetype_list and mimetype_list[-1] else DEFAULT_MIME_TYPE
         if (not mimetype) or mimetype == DEFAULT_MIME_TYPE:
             msg = f"Could not determine mimetype for file {source_filepath}."
             _LOGGER.warning(msg)
@@ -401,20 +499,47 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
 
         mimetype = standardize_mimetype(mimetype)
 
+        owns_file = False
         is_non_dicom_mime = mimetype.startswith(('image/', 'video/')) or mimetype == DEFAULT_NIFTI_MIME
-        if not is_non_dicom_mime and is_dicom(file_path):
-            if tags is None:
-                tags = []
+        if is_dataset:
+            tags = list(tags)
+            f, lat = await asyncio.to_thread(
+                self._prepare_dicom_dataset,
+                file_path,
+                filename,
+                anonymize,
+                anonymize_retain_codes,
+            )
+            owns_file = True
+            if lat == 'L':
+                tags.append("left")
+            elif lat == 'R':
+                tags.append("right")
+        elif not is_non_dicom_mime and is_dicom(file_path):
+            tags = list(tags)
+            can_stream_directly = (not anonymize) and (
+                not is_io_object(file_path) or bool(getattr(file_path, 'seekable', lambda: False)())
+            )
+            if can_stream_directly:
+                lat = await asyncio.to_thread(self._read_dicom_laterality, file_path)
+                f = _open_io(file_path)
+                owns_file = isinstance(file_path, (str, Path)) or close_io_on_finish
             else:
-                tags = list(tags)
-            f, lat = await asyncio.to_thread(self._prepare_dicom, file_path, filename,
-                                             anonymize, anonymize_retain_codes)
+                f, lat = await asyncio.to_thread(
+                    self._prepare_dicom,
+                    file_path,
+                    filename,
+                    anonymize,
+                    anonymize_retain_codes,
+                )
+                owns_file = True
             if lat == 'L':
                 tags.append("left")
             elif lat == 'R':
                 tags.append("right")
         else:
             f = _open_io(file_path)
+            owns_file = isinstance(file_path, (str, Path)) or close_io_on_finish
 
         # Determine file size for potential large-file upload progress bar
         try:
@@ -472,40 +597,56 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                     except Exception as e:
                         _LOGGER.debug(f"Failed to extract modality from metadata: {e}")
 
-            form = aiohttp.FormData()
-            file_key = 'resource'
-            form.add_field('source', 'api')
+            try:
+                start_pos: int | None = f.tell() if f.seekable() else None
+            except (AttributeError, OSError):
+                start_pos = None
 
-            file_payload = _ProgressFileIO(f, upload_pbar) if upload_pbar is not None else f
-            form.add_field(file_key, file_payload, filename=filename, content_type=mimetype)
-            form.add_field('source_filepath', source_filepath)  # full path to the file
-            if mimetype is not None:
-                form.add_field('mimetype', mimetype)
-            if channel is not None:
-                form.add_field('channel', channel)
-            if modality is not None:
-                form.add_field('modality', modality)
-            form.add_field('bypass_inbox', 'true' if publish else 'false')
-            if tags is not None and len(tags) > 0:
-                # comma separated list of tags
-                form.add_field('tags', ','.join([tag.strip() for tag in tags]))
+            def _make_form() -> aiohttp.FormData:
+                if start_pos is not None:
+                    f.seek(start_pos)
+                if upload_pbar is not None:
+                    upload_pbar.reset(total=file_size)
+                form = aiohttp.FormData()
+                form.add_field('source', 'api')
+                file_payload = _ProgressFileIO(f, upload_pbar) if upload_pbar is not None else f
+                form.add_field('resource', file_payload, filename=filename, content_type=mimetype)
+                form.add_field('source_filepath', source_filepath)  # full path to the file
+                if mimetype is not None:
+                    form.add_field('mimetype', mimetype)
+                if channel is not None:
+                    form.add_field('channel', channel)
+                if modality is not None:
+                    form.add_field('modality', modality)
+                form.add_field('bypass_inbox', 'true' if publish else 'false')
+                if tags is not None and len(tags) > 0:
+                    # comma separated list of tags
+                    form.add_field('tags', ','.join([tag.strip() for tag in tags]))
 
-            # Add JSON metadata if provided
-            if metadata_content is not None:
-                try:
-                    _LOGGER.debug("Adding metadata to form data")
-                    form.add_field('metadata', metadata_content, content_type='application/json')
-                except Exception as e:
-                    _LOGGER.warning(f"Failed to add metadata to form: {e}")
+                # Add JSON metadata if provided
+                if metadata_content is not None:
+                    try:
+                        _LOGGER.debug("Adding metadata to form data")
+                        form.add_field('metadata', metadata_content, content_type='application/json')
+                    except Exception as e:
+                        _LOGGER.warning(f"Failed to add metadata to form: {e}")
+                return form
 
             # Scale total/read timeout proportionally for large files (min 1800 s, ≥2 s/MB)
             _upload_secs = max(1800, file_size // (512 * 1024)) if file_size else 1800
             timeout = aiohttp.ClientTimeout(total=_upload_secs, connect=60, sock_read=_upload_secs)
+            request_kwargs: dict[str, Any] = {
+                'session': session,
+                'timeout': timeout,
+                'use_semaphore': use_semaphore,
+            }
+            if start_pos is not None:
+                request_kwargs['data_factory'] = _make_form
+            else:
+                request_kwargs['data'] = _make_form()
             resp_data = await self._make_request_async_json('POST',
                                                             endpoint=self.endpoint_base,
-                                                            data=form,
-                                                            session=session,
-                                                            timeout=timeout)
+                                                            **request_kwargs)
             if 'error' in resp_data:
                 raise ServerError(resp_data['error'])
             _LOGGER.debug("Response on uploading %s: %s", filename, resp_data)
@@ -520,7 +661,8 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         finally:
             if upload_pbar is not None:
                 upload_pbar.close()
-            f.close()
+            if owns_file:
+                f.close()
 
     async def _upload_resources_async(self,
                                       files_path: Sequence[str | IO],
@@ -586,7 +728,12 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                         upload_slot.release()
                         raise
                 try:
-                    name = file_path.name if is_io_object(file_path) else file_path
+                    if isinstance(file_path, pydicom.Dataset):
+                        name = getattr(file_path, 'filename', None) or 'dicom.dcm'
+                    elif is_io_object(file_path):
+                        name = getattr(file_path, 'name', None) or 'file'
+                    else:
+                        name = str(file_path)
                     name = os.path.basename(name)
                     rid = await self._upload_single_resource_async(
                         file_path=file_path,
@@ -601,6 +748,8 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                         publish=publish,
                         metadata_file=metadata_file,
                         upload_slot=upload_slot,
+                        use_semaphore=False,
+                        close_io_on_finish=not is_plain_seq,
                     )
                 finally:
                     if upload_slot is not None:
@@ -659,21 +808,29 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         if isinstance(names, dict):
             names = _infinite_gen(names)
         frame_indices = segfiles.get('frame_index', _infinite_gen(None))
-        for f, name, frame_index in tqdm(zip(fpaths, names, frame_indices),
-                                         desc=f"Uploading segmentations for {desc}",
-                                         total=len(fpaths)):
-            if f is not None:
-                await self.annotations_api._upload_segmentations_async(
-                    resource_id,
-                    file_path=f,
-                    name=self.annotations_api.standardize_segmentation_names(name),
-                    frame_index=frame_index,
-                    transpose_segmentation=transpose_segmentation,
-                    model_id=model_name,
-                    worklist_id=worklist_id,
-                    source='imported',
-                    session=session,
-                )
+        seg_entries = [
+            (f, name, frame_index)
+            for f, name, frame_index in zip(fpaths, names, frame_indices)
+            if f is not None
+        ]
+        if not seg_entries:
+            return
+
+        async def _upload_one(_idx: int, entry: tuple[Any, Any, Any]) -> None:
+            f, name, frame_index = entry
+            await self.annotations_api._upload_segmentations_async(
+                resource_id,
+                file_path=f,
+                name=self.annotations_api.standardize_segmentation_names(name),
+                frame_index=frame_index,
+                transpose_segmentation=transpose_segmentation,
+                model_id=model_name,
+                worklist_id=worklist_id,
+                source='imported',
+                session=session,
+            )
+
+        await self._run_bounded(seg_entries, _upload_one, concurrency=_UPLOAD_BATCH_SIZE)
 
     async def _upload_segmentations_of_resources_async(self,
                                                        resource_ids: Sequence[str | Exception],
@@ -683,13 +840,15 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                                                        worklist_id: str,
                                                        transpose_segmentation: bool = False,
                                                        model_name: str | None = None,
+                                                       concurrency: int = _UPLOAD_BATCH_SIZE,
+                                                       session: aiohttp.ClientSession | None = None,
                                                        ) -> list[str | Exception]:
         """Upload the segmentations of already uploaded resources, linked to a worklist.
 
         Failed uploads and resources without segmentation are skipped.
         A failed segmentation upload replaces the resource id in the result, as in the single-phase upload.
         """
-        session = self._get_aiohttp_session()
+        session = session or self._get_aiohttp_session()
 
         async def __upload(_idx: int, item: tuple[str | Exception, dict | None, str]):
             rid, segfiles, name = item
@@ -706,7 +865,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         return await self._run_bounded(
             items,
             __upload,
-            concurrency=_UPLOAD_BATCH_SIZE,
+            concurrency=concurrency,
             on_error=on_error,
         )
 
@@ -799,8 +958,15 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             return None
         if isinstance(publish_to, Project):
             return publish_to
-        proj = self.projects_api.get_by_name(publish_to)
+        proj = None
+        if _looks_like_uuid(publish_to):
+            try:
+                proj = self.projects_api.get_by_id(publish_to)
+            except Exception:
+                proj = None
         if proj is None:
+            proj = self.projects_api.get_by_name(publish_to)
+        if proj is None and not _looks_like_uuid(publish_to):
             try:
                 proj = self.projects_api.get_by_id(publish_to)
             except Exception:
@@ -811,14 +977,15 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
 
     def _filter_dicom_reports(
         self,
-        files_path: Sequence[str | IO],
+        files_path: Sequence[str | Path | IO | pydicom.Dataset],
         metadata: Sequence[str | dict | None] | None,
-    ) -> tuple[list[str | IO], Sequence[str | dict | None] | None]:
+    ) -> tuple[list[str | Path | IO | pydicom.Dataset], Sequence[str | dict | None] | None]:
         old_size = len(files_path)
         filtered_files = []
         filtered_metadata = []
         for i, f in enumerate(files_path):
-            if not (is_dicom(f) and is_dicom_report(f)):
+            is_dcm = isinstance(f, pydicom.Dataset) or is_dicom(f)
+            if not (is_dcm and is_dicom_report(f)):
                 filtered_files.append(f)
                 if metadata is not None:
                     filtered_metadata.append(metadata[i])
@@ -870,19 +1037,6 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                     raise ValueError(
                         "segmentation_files['names'] must have the same length as segmentation_files['files'].")
         return segmentation_files_norm
-
-    def _get_event_loop(self) -> asyncio.AbstractEventLoop:
-        try:
-            return asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        if self._aiohttp_session is not None and not self._aiohttp_session.closed:
-            loop = getattr(self._aiohttp_session, '_loop', None)
-            if loop is not None and not loop.is_closed():
-                return loop
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        return loop
 
     def _run_async_upload(
         self,
@@ -1003,7 +1157,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         proj = self._resolve_project(publish_to)
         publish = publish or (proj is not None)
 
-        files_path = ResourcesApi.__process_files_parameter(files_path)
+        files_path = ResourcesApi.__process_files_parameter(files_path, serialize_datasets=assemble_dicoms)
 
         if discard_dicom_reports:
             files_path, metadata = self._filter_dicom_reports(files_path, metadata)
@@ -1075,6 +1229,325 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             resource_ids = [resource_ids[idx] for idx in mapping_idx]
 
         return resource_ids
+
+    @staticmethod
+    def _normalize_item_segmentation_files(segfiles: dict | Sequence[str] | None) -> dict | None:
+        if segfiles is None:
+            return None
+        if isinstance(segfiles, str):
+            raise ValueError("segmentation_files must be a dict or a sequence of file paths, not a bare string.")
+        norm = segfiles if isinstance(segfiles, dict) else {'files': list(segfiles)}
+        if 'files' not in norm:
+            raise ValueError("segmentation_files must contain a 'files' key with a list of file paths.")
+        if 'names' in norm:
+            if isinstance(norm['names'], (list, tuple)) and len(norm['names']) != len(norm['files']):
+                raise ValueError(
+                    "segmentation_files['names'] must have the same length as segmentation_files['files']."
+                )
+        return norm
+
+    async def bulk_upload_async(
+        self,
+        items: Sequence[ResourceUploadItem] | Iterable[ResourceUploadItem],
+        *,
+        channel: str | None = None,
+        tags: Sequence[str] | None = None,
+        anonymize: bool = False,
+        anonymize_retain_codes: Sequence[tuple] = (),
+        mung_filename: Sequence[int] | Literal['all'] | None = None,
+        publish: bool = False,
+        publish_to: Project | str | None = None,
+        modality: str | None = None,
+        mimetype: str | None = None,
+        transpose_segmentation: bool = False,
+        model_name: str | None = None,
+        worklist: AnnotationWorklist | str | None = None,
+        ai_segmentations: Literal['editable', 'viewable'] = 'editable',
+        on_error: Literal['raise', 'skip'] = 'raise',
+        max_concurrency: int | None = None,
+        on_item_complete: Callable[[int, str | Exception], None] | None = None,
+        progress_bar: bool = False,
+        session: aiohttp.ClientSession | None = None,
+    ) -> list[str | Exception]:
+        """Asynchronously upload heterogeneous resources in a single concurrent run.
+
+        Unlike :meth:`upload_resources`, each :class:`ResourceUploadItem` can carry its
+        own ``tags``, ``metadata``, ``channel``, ``modality``, ``mimetype``,
+        ``anonymize`` setting, and a lazy ``file`` factory callable. ``items`` may be a
+        generator/iterator so large datasets can stream with bounded memory and overlap
+        local preparation with remote uploads.
+
+        Args:
+            items: Sequence or lazy iterable of :class:`ResourceUploadItem`.
+            channel: Default upload channel when an item does not set ``item.channel``.
+            tags: Optional shared tags prepended to each item's ``item.tags``.
+            anonymize: Default DICOM anonymization flag when ``item.anonymize`` is ``None``.
+            anonymize_retain_codes: Default DICOM retain codes when anonymizing.
+            mung_filename: Default filename-munging rule when ``item.mung_filename`` is ``None``.
+            publish: Default publish flag (forced ``True`` when ``publish_to`` is set).
+            publish_to: Optional target :class:`Project`, project name, or project ID.
+                Uploaded resources are added to the project in a single batch call.
+            modality: Default modality when ``item.modality`` is ``None``.
+            mimetype: Default MIME type when ``item.mimetype`` is ``None``.
+            transpose_segmentation: Whether to transpose segmentation masks.
+            model_name: Optional AI model name associated with uploaded segmentations.
+            worklist: Optional worklist of ``publish_to`` for uploaded segmentations.
+            ai_segmentations: Annotator visibility mode for AI segmentations in the worklist.
+            on_error: ``'raise'`` (default) aborts on first error; ``'skip'`` records the
+                exception at that item's index and continues.
+            max_concurrency: Maximum concurrent in-flight uploads (defaults to ``20``).
+            on_item_complete: Optional callback ``(index, resource_id_or_exc)`` invoked as
+                soon as each item finishes uploading (useful for incremental checkpointing).
+            progress_bar: Whether to show a tqdm progress bar.
+            session: Optional caller-managed :class:`aiohttp.ClientSession`.
+
+        Returns:
+            List of uploaded resource IDs (or ``Exception`` instances when ``on_error='skip'``)
+            in input order.
+        """
+        if on_error not in ('raise', 'skip'):
+            raise ValueError("on_error must be either 'raise' or 'skip'")
+        if isinstance(items, ResourceUploadItem):
+            raise ValueError("bulk_upload_async() expects an iterable of ResourceUploadItem.")
+        if worklist is not None and publish_to is None:
+            raise ValueError("`worklist` requires `publish_to`: a worklist belongs to a project.")
+        if max_concurrency is not None and max_concurrency < 1:
+            raise ValueError("max_concurrency must be >= 1.")
+        if isinstance(tags, str):
+            raise TypeError("tags must be a sequence of strings, not a bare string.")
+
+        proj = await asyncio.to_thread(self._resolve_project, publish_to) if publish_to is not None else None
+        worklist_id: str | None = None
+        worklist_name: str | None = None
+        if proj is not None and worklist is not None:
+            worklist_id, worklist_name = await asyncio.to_thread(self._find_upload_worklist, proj, worklist)
+
+        concurrency = max_concurrency if max_concurrency is not None else _UPLOAD_BATCH_SIZE
+        owns_session = False
+        if session is None:
+            if concurrency <= _CONNECTOR_LIMIT:
+                active_session = self._get_aiohttp_session()
+            else:
+                connector = self._create_aiohttp_connector(force_close=False, limit=concurrency)
+                active_session = aiohttp.ClientSession(
+                    connector=connector,
+                    timeout=aiohttp.ClientTimeout(total=self.config.timeout),
+                )
+                owns_session = True
+        else:
+            active_session = session
+
+        total_items = len(items) if isinstance(items, Sequence) else None
+        pbar = tqdm(total=total_items, desc="Uploading resources", unit="file") if progress_bar else None
+        failed_count = 0
+        deferred_segs: dict[int, tuple[dict, str]] = {}
+
+        async def _upload_one(index: int, item: ResourceUploadItem) -> str:
+            nonlocal failed_count
+            if not isinstance(item, ResourceUploadItem):
+                raise TypeError(f"Expected ResourceUploadItem at index {index}, got {type(item).__name__}.")
+            if isinstance(item.tags, str):
+                raise TypeError("ResourceUploadItem.tags must be a sequence of strings, not a bare string.")
+
+            segfiles_norm = self._normalize_item_segmentation_files(item.segmentation_files)
+            name: str | None = None
+            succeeded = False
+            is_lazy_factory = callable(item.file)
+            use_heavy_slot = is_lazy_factory or isinstance(item.file, pydicom.Dataset)
+            upload_slot = _UploadSlot(self._heavy_upload_slots) if use_heavy_slot else None
+
+            try:
+                if upload_slot is not None:
+                    await upload_slot.__aenter__()
+                file_obj = await asyncio.to_thread(item.file) if is_lazy_factory else item.file
+
+                if isinstance(file_obj, pydicom.Dataset):
+                    raw_name = getattr(file_obj, 'filename', None) or 'dicom.dcm'
+                elif is_io_object(file_obj):
+                    raw_name = getattr(file_obj, 'name', None) or 'file'
+                else:
+                    raw_name = str(file_obj)
+                name = os.path.basename(raw_name)
+
+                if tags and item.tags:
+                    merged_tags: list[str] | None = list(dict.fromkeys([*tags, *item.tags]))
+                elif item.tags is not None:
+                    merged_tags = list(item.tags)
+                elif tags is not None:
+                    merged_tags = list(tags)
+                else:
+                    merged_tags = None
+
+                rid = await self._upload_single_resource_async(
+                    file_path=file_obj,
+                    mimetype=item.mimetype if item.mimetype is not None else mimetype,
+                    anonymize=item.anonymize if item.anonymize is not None else anonymize,
+                    anonymize_retain_codes=(
+                        item.anonymize_retain_codes
+                        if item.anonymize_retain_codes is not None
+                        else anonymize_retain_codes
+                    ),
+                    tags=merged_tags,
+                    mung_filename=item.mung_filename if item.mung_filename is not None else mung_filename,
+                    channel=item.channel if item.channel is not None else channel,
+                    session=active_session,
+                    modality=item.modality if item.modality is not None else modality,
+                    publish=True if proj is not None else (item.publish if item.publish is not None else publish),
+                    metadata_file=item.metadata,
+                    upload_slot=upload_slot,
+                    use_semaphore=False,
+                    close_io_on_finish=is_lazy_factory,
+                )
+                succeeded = True
+            except Exception:
+                failed_count += 1
+                raise
+            finally:
+                if upload_slot is not None:
+                    upload_slot.release()
+                if pbar is not None:
+                    pbar.update(1)
+                    postfix: dict[str, object] = {}
+                    if name is not None:
+                        postfix['file'] = name
+                    if failed_count > 0:
+                        postfix['failed'] = failed_count
+                    if postfix:
+                        pbar.set_postfix(**postfix)
+                elif succeeded and name is not None:
+                    _USER_LOGGER.info(f'"{name}" uploaded')
+
+            if segfiles_norm is not None:
+                if proj is not None:
+                    deferred_segs[index] = (segfiles_norm, name or 'file')
+                else:
+                    await self._upload_resource_segmentations_async(
+                        rid,
+                        segfiles_norm,
+                        desc=name or 'file',
+                        transpose_segmentation=transpose_segmentation,
+                        model_name=model_name,
+                        session=active_session,
+                    )
+            return rid
+
+        try:
+            resource_ids = await self._run_bounded_iter(
+                items,
+                _upload_one,
+                concurrency=concurrency,
+                on_error=on_error,
+                on_item_complete=on_item_complete,
+            )
+
+            if proj is not None:
+                await asyncio.to_thread(self._post_upload_add_to_project, resource_ids, proj, on_error)
+
+            has_successful_uploads = any(not isinstance(rid, Exception) for rid in resource_ids)
+            if proj is not None and (deferred_segs or worklist is not None) and has_successful_uploads:
+                if worklist_name is None:
+                    worklist_id, worklist_name = await asyncio.to_thread(self._find_upload_worklist, proj, None)
+                seg_list = [deferred_segs[i][0] if i in deferred_segs else None for i in range(len(resource_ids))]
+                name_list = [deferred_segs[i][1] if i in deferred_segs else '' for i in range(len(resource_ids))]
+                worklist_id = await asyncio.to_thread(
+                    self._prepare_upload_worklist,
+                    proj,
+                    worklist_id,
+                    worklist_name,
+                    resource_ids,
+                    seg_list,
+                    model_name=model_name,
+                    ai_segmentations=ai_segmentations,
+                )
+                if deferred_segs:
+                    resource_ids = await self._upload_segmentations_of_resources_async(
+                        resource_ids,
+                        seg_list,
+                        file_names=name_list,
+                        on_error=on_error,
+                        worklist_id=worklist_id,
+                        transpose_segmentation=transpose_segmentation,
+                        model_name=model_name,
+                        concurrency=concurrency,
+                        session=active_session,
+                    )
+            return resource_ids
+        finally:
+            if pbar is not None:
+                pbar.close()
+            if owns_session:
+                await active_session.close()
+
+    def bulk_upload(
+        self,
+        items: Sequence[ResourceUploadItem] | Iterable[ResourceUploadItem],
+        *,
+        channel: str | None = None,
+        tags: Sequence[str] | None = None,
+        anonymize: bool = False,
+        anonymize_retain_codes: Sequence[tuple] = (),
+        mung_filename: Sequence[int] | Literal['all'] | None = None,
+        publish: bool = False,
+        publish_to: Project | str | None = None,
+        modality: str | None = None,
+        mimetype: str | None = None,
+        transpose_segmentation: bool = False,
+        model_name: str | None = None,
+        worklist: AnnotationWorklist | str | None = None,
+        ai_segmentations: Literal['editable', 'viewable'] = 'editable',
+        on_error: Literal['raise', 'skip'] = 'raise',
+        max_concurrency: int | None = None,
+        on_item_complete: Callable[[int, str | Exception], None] | None = None,
+        progress_bar: bool = False,
+    ) -> list[str | Exception]:
+        """Upload heterogeneous resources concurrently in a single batch.
+
+        Synchronous wrapper around :meth:`bulk_upload_async`. Supports per-resource
+        ``tags``, ``metadata``, ``channel``, ``modality``, lazy ``file`` factories,
+        generator inputs, configurable ``max_concurrency``, and an ``on_item_complete``
+        callback for incremental checkpointing.
+
+        Example:
+            .. code-block:: python
+
+                from datamint import ResourceUploadItem
+
+                items = [
+                    ResourceUploadItem(file='scan_a.dcm', tags=['P001', 'SAG'], metadata={'study': 'A'}),
+                    ResourceUploadItem(file='scan_b.dcm', tags=['P001', 'COR'], metadata={'study': 'B'}),
+                ]
+                resource_ids = api.resources.bulk_upload(
+                    items,
+                    channel='my-dataset',
+                    publish_to='My Project',
+                    max_concurrency=16,
+                    on_error='skip',
+                    on_item_complete=lambda idx, res: print(idx, res),
+                )
+        """
+        loop = self._get_event_loop()
+        return loop.run_until_complete(
+            self.bulk_upload_async(
+                items,
+                channel=channel,
+                tags=tags,
+                anonymize=anonymize,
+                anonymize_retain_codes=anonymize_retain_codes,
+                mung_filename=mung_filename,
+                publish=publish,
+                publish_to=publish_to,
+                modality=modality,
+                mimetype=mimetype,
+                transpose_segmentation=transpose_segmentation,
+                model_name=model_name,
+                worklist=worklist,
+                ai_segmentations=ai_segmentations,
+                on_error=on_error,
+                max_concurrency=max_concurrency,
+                on_item_complete=on_item_complete,
+                progress_bar=progress_bar,
+            )
+        )
 
     def upload_resource(self,
                         file_path: str | IO | pydicom.Dataset,
@@ -1528,17 +2001,50 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         if isinstance(resources, (Resource, str)):
             resources = [resources]
 
-        for resource in resources:
-            try:
-                self._make_entity_request('POST', resource, add_path='publish')
-            except ItemNotFoundError as e:
-                e.set_params('resource', {'resource_id': self._entid(resource)})
-                raise
-            except httpx.HTTPError as e:
-                if BaseApi._has_status_code(e, 400) and 'Resource must be in inbox status to be approved' in e.response.text:
-                    _LOGGER.warning(f"Resource {resource} is not in inbox status. Skipping publishing")
-                else:
+        if len(resources) <= 1:
+            for resource in resources:
+                try:
+                    self._make_entity_request('POST', resource, add_path='publish')
+                except ItemNotFoundError as e:
+                    e.set_params('resource', {'resource_id': self._entid(resource)})
                     raise
+                except httpx.HTTPError as e:
+                    if BaseApi._has_status_code(e, 400) and 'Resource must be in inbox status to be approved' in e.response.text:
+                        _LOGGER.warning(f"Resource {resource} is not in inbox status. Skipping publishing")
+                    else:
+                        raise
+            return
+
+        async def _publish_all() -> None:
+            session = self._get_aiohttp_session()
+
+            async def _publish_one(_idx: int, resource: str | Resource) -> None:
+                try:
+                    async with self._make_entity_request_async(
+                        'POST',
+                        resource,
+                        add_path='publish',
+                        session=session,
+                        use_semaphore=False,
+                    ) as resp:
+                        await resp.read()
+                except ItemNotFoundError as e:
+                    e.set_params('resource', {'resource_id': self._entid(resource)})
+                    raise
+                except ValidationError as e:
+                    if 'Resource must be in inbox status to be approved' in str(e):
+                        _LOGGER.warning(f"Resource {resource} is not in inbox status. Skipping publishing")
+                    else:
+                        raise
+                except aiohttp.ClientResponseError as e:
+                    if BaseApi._has_status_code(e, 400) and 'Resource must be in inbox status to be approved' in str(e):
+                        _LOGGER.warning(f"Resource {resource} is not in inbox status. Skipping publishing")
+                    else:
+                        raise
+
+            await self._run_bounded(list(resources), _publish_one, concurrency=_UPLOAD_BATCH_SIZE)
+
+        self._get_event_loop().run_until_complete(_publish_all())
 
     def set_tags(self,
                  resource: str | Resource | Sequence[str | Resource],

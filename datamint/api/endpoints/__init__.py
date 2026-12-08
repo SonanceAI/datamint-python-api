@@ -7,7 +7,7 @@ from .deploy_model_api import DeployModelApi
 from .inference_api import InferenceApi
 from .pod_logs_api import PodLogsApi
 from .projects_api import ProjectsApi
-from .resources_api import ResourcesApi
+from .resources_api import ResourcesApi, ResourceUploadItem
 from .users_api import UsersApi
 from .validation_studies_api import ValidationStudiesApi
 
@@ -19,6 +19,7 @@ __all__ = [
     'InferenceApi',
     'PodLogsApi',
     'ProjectsApi',
+    'ResourceUploadItem',
     'ResourcesApi',
     'UsersApi',
     'ValidationStudiesApi',

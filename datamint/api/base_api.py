@@ -4,14 +4,14 @@ import gzip
 import json
 import logging
 import os
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
+import random
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
 import httpx
-import numpy as np
 from PIL import Image
 
 from datamint.exceptions import (
@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 
 _PAGE_LIMIT = 5000
 _ASYNC_REQUEST_LIMIT = 20
+_CONNECTOR_LIMIT = 64
+_RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+_MAX_RETRY_AFTER_SECONDS = 30.0
 
 
 @dataclass
@@ -155,11 +158,12 @@ class BaseApi:
         )
         raise NetworkError(error_msg) from original_error
 
-    def _create_aiohttp_connector(self, force_close: bool = False) -> aiohttp.TCPConnector:
+    def _create_aiohttp_connector(self, force_close: bool = False, limit: int = _CONNECTOR_LIMIT) -> aiohttp.TCPConnector:
         """Create aiohttp connector with SSL configuration.
 
         Args:
             force_close: Whether to force close connections (disable keep-alive)
+            limit: Maximum number of simultaneous TCP connections in the pool.
 
         Returns:
             Configured TCPConnector for aiohttp sessions.
@@ -168,7 +172,6 @@ class BaseApi:
 
         import certifi
 
-        limit = _ASYNC_REQUEST_LIMIT
         ttl_dns_cache = 300
         connector_kwargs: dict = {
             'limit': limit,
@@ -177,7 +180,7 @@ class BaseApi:
             'enable_cleanup_closed': True,
         }
         if not force_close:
-            connector_kwargs['keepalive_timeout'] = 15.0
+            connector_kwargs['keepalive_timeout'] = 30.0
 
         if self.config.verify_ssl is False:
             # Disable SSL verification (not recommended for production)
@@ -206,6 +209,20 @@ class BaseApi:
         timeout = aiohttp.ClientTimeout(total=self.config.timeout)
         self._aiohttp_session = aiohttp.ClientSession(connector=self._aiohttp_connector, timeout=timeout)
         return self._aiohttp_session
+
+    def _get_event_loop(self) -> asyncio.AbstractEventLoop:
+        """Return the running event loop, the shared session's loop, or a new loop."""
+        try:
+            return asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        if self._aiohttp_session is not None and not self._aiohttp_session.closed:
+            loop = getattr(self._aiohttp_session, '_loop', None)
+            if loop is not None and not loop.is_closed():
+                return loop
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        return loop
 
     def _close_aiohttp_session(self) -> None:
         """Close the shared aiohttp session if it exists.
@@ -505,11 +522,26 @@ class BaseApi:
             raise
         return response_json
 
+    @staticmethod
+    def _parse_retry_after(headers: Any) -> float | None:
+        if not headers:
+            return None
+        raw = headers.get('Retry-After')
+        if raw is None:
+            return None
+        try:
+            return max(0.0, min(float(raw), _MAX_RETRY_AFTER_SECONDS))
+        except (TypeError, ValueError):
+            return None
+
     @contextlib.asynccontextmanager
     async def _make_request_async(self,
                                   method: str,
                                   endpoint: str,
                                   session: aiohttp.ClientSession | None = None,
+                                  *,
+                                  data_factory: Callable[[], Any] | None = None,
+                                  use_semaphore: bool = True,
                                   **kwargs) -> AsyncGenerator[aiohttp.ClientResponse, None]:
         """Make asynchronous HTTP request with error handling as an async context manager.
 
@@ -517,6 +549,12 @@ class BaseApi:
             method: HTTP method (GET, POST, PUT, DELETE)
             endpoint: API endpoint path
             session: Optional aiohttp session. If None, a new one will be created.
+            data_factory: Optional zero-arg callable that builds a fresh request body
+                (e.g. an ``aiohttp.FormData`` with rewound file streams) on each attempt,
+                enabling safe retries on dropped keep-alive connections and transient 429/5xx.
+            use_semaphore: Whether to guard the request with ``self.semaphore``. Callers
+                that already bound concurrency via ``_run_bounded`` may pass ``False`` so
+                higher caller-requested concurrency is not silently capped at 20.
             **kwargs: Additional arguments for the request
 
         Yields:
@@ -531,11 +569,20 @@ class BaseApi:
                 async with api._make_request_async('GET', '/data') as response:
                     data = await response.json()
         """
+        if data_factory is not None and 'data' in kwargs:
+            raise ValueError("Pass either 'data' or 'data_factory', not both.")
 
         if session is None:
             session = self._get_aiohttp_session()
 
-            async with self._make_request_async(method, endpoint, session, **kwargs) as resp:
+            async with self._make_request_async(
+                method,
+                endpoint,
+                session,
+                data_factory=data_factory,
+                use_semaphore=use_semaphore,
+                **kwargs,
+            ) as resp:
                 yield resp
             return
 
@@ -561,24 +608,68 @@ class BaseApi:
             )
             logger.debug(f'Equivalent curl command: "{curl_cmd}"')
         body_data = kwargs.get('data')
-        retryable = body_data is None or isinstance(body_data, (dict, str, bytes))
-        async with self.semaphore:
+        retryable = data_factory is not None or body_data is None or isinstance(body_data, (dict, str, bytes))
+        max_retries = max(0, int(self.config.max_retries))
+        max_attempts = (max(1, max_retries) + 1) if retryable else 1
+        sem_ctx = self.semaphore if use_semaphore else contextlib.nullcontext()
+        async with sem_ctx:
             try:
-                for attempt in range(2):
+                for attempt in range(max_attempts):
+                    request_kwargs = {**kwargs, 'data': data_factory()} if data_factory is not None else kwargs
                     try:
                         response = await session.request(
                             method=method,
                             url=url,
                             headers=dict(headers),
                             timeout=timeout,
-                            **kwargs
+                            **request_kwargs,
                         )
-                        break
                     except aiohttp.ServerDisconnectedError:
-                        if attempt == 0 and retryable:
-                            logger.debug("Pooled connection closed by server for %s %s; retrying once.", method, url)
+                        if retryable and attempt + 1 < max_attempts:
+                            logger.debug(
+                                "Pooled connection closed by server for %s %s (attempt %d/%d); retrying.",
+                                method,
+                                url,
+                                attempt + 1,
+                                max_attempts,
+                            )
                             continue
                         raise
+                    except aiohttp.ClientOSError as e:
+                        if retryable and attempt < max_retries:
+                            delay = 0.5 * (2 ** attempt) + random.uniform(0.0, 0.25)
+                            logger.debug(
+                                "Transient connection error for %s %s (%s); retrying in %.2fs.",
+                                method,
+                                url,
+                                e,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        raise
+
+                    if retryable and response.status in _RETRYABLE_STATUS_CODES and attempt < max_retries:
+                        retry_after = self._parse_retry_after(getattr(response, 'headers', None))
+                        delay = (
+                            retry_after
+                            if retry_after is not None
+                            else 0.5 * (2 ** attempt) + random.uniform(0.0, 0.25)
+                        )
+                        logger.debug(
+                            "Transient HTTP %d for %s %s; retrying in %.2fs (attempt %d/%d).",
+                            response.status,
+                            method,
+                            url,
+                            delay,
+                            attempt + 1,
+                            max_retries + 1,
+                        )
+                        response.release()
+                        response = None
+                        await asyncio.sleep(delay)
+                        continue
+                    break
                 await self._check_errors_response_aiohttp(response, url=url)
                 yield response
             except aiohttp.ClientConnectorCertificateError as e:
@@ -597,6 +688,9 @@ class BaseApi:
                                        method: str,
                                        endpoint: str,
                                        session: aiohttp.ClientSession | None = None,
+                                       *,
+                                       data_factory: Callable[[], Any] | None = None,
+                                       use_semaphore: bool = True,
                                        **kwargs):
         """Make asynchronous HTTP request and parse JSON response.
 
@@ -604,12 +698,21 @@ class BaseApi:
             method: HTTP method (GET, POST, etc.)
             endpoint: API endpoint path
             session: Optional aiohttp session. If None, a new one will be created.
+            data_factory: Optional zero-arg callable producing a fresh body per retry attempt.
+            use_semaphore: Whether to guard the request with ``self.semaphore``.
             **kwargs: Additional arguments for the request
 
         Returns:
             Parsed JSON response or error information.
         """
-        async with self._make_request_async(method, endpoint, session=session, **kwargs) as resp:
+        async with self._make_request_async(
+            method,
+            endpoint,
+            session=session,
+            data_factory=data_factory,
+            use_semaphore=use_semaphore,
+            **kwargs,
+        ) as resp:
             return await resp.json()
 
     def _make_request_with_pagination(self,
@@ -825,6 +928,7 @@ class BaseApi:
         worker_fn: Callable[[int, Any], Awaitable[Any]],
         concurrency: int = _ASYNC_REQUEST_LIMIT,
         on_error: Literal['raise', 'skip'] = 'raise',
+        on_item_complete: Callable[[int, Any], None] | None = None,
     ) -> list[Any]:
         """Run ``worker_fn(idx, item)`` across ``items`` using a bounded worker pool.
 
@@ -847,14 +951,18 @@ class BaseApi:
                 except asyncio.QueueEmpty:
                     return
                 try:
-                    results[idx] = await worker_fn(idx, item)
+                    res = await worker_fn(idx, item)
+                    results[idx] = res
                 except Exception as exc:
                     if on_error == 'skip':
                         results[idx] = exc
+                        res = exc
                     else:
                         raise
                 finally:
                     queue.task_done()
+                if on_item_complete is not None:
+                    on_item_complete(idx, res)
 
         n_workers = max(1, min(concurrency, n_items))
         workers = [asyncio.create_task(_worker()) for _ in range(n_workers)]
@@ -867,3 +975,66 @@ class BaseApi:
             await asyncio.gather(*workers, return_exceptions=True)
             raise
         return results
+
+    @staticmethod
+    async def _run_bounded_iter(
+        items: Iterable[Any],
+        worker_fn: Callable[[int, Any], Awaitable[Any]],
+        concurrency: int = _ASYNC_REQUEST_LIMIT,
+        on_error: Literal['raise', 'skip'] = 'raise',
+        on_item_complete: Callable[[int, Any], None] | None = None,
+    ) -> list[Any]:
+        """Lazily pull from ``items`` and run ``worker_fn(idx, item)`` with bounded concurrency.
+
+        Unlike :meth:`_run_bounded`, this does not materialize ``items`` upfront so callers
+        can stream generators with O(concurrency) memory usage.
+        """
+        if isinstance(items, Sequence):
+            return await BaseApi._run_bounded(
+                items,
+                worker_fn,
+                concurrency=concurrency,
+                on_error=on_error,
+                on_item_complete=on_item_complete,
+            )
+
+        it = iter(items)
+        results_by_idx: dict[int, Any] = {}
+        next_idx = 0
+        exhausted = False
+
+        async def _worker() -> None:
+            nonlocal next_idx, exhausted
+            while True:
+                if exhausted:
+                    return
+                try:
+                    item = next(it)
+                except StopIteration:
+                    exhausted = True
+                    return
+                idx = next_idx
+                next_idx += 1
+                try:
+                    res = await worker_fn(idx, item)
+                    results_by_idx[idx] = res
+                except Exception as exc:
+                    if on_error == 'skip':
+                        results_by_idx[idx] = exc
+                        res = exc
+                    else:
+                        raise
+                if on_item_complete is not None:
+                    on_item_complete(idx, res)
+
+        n_workers = max(1, concurrency)
+        workers = [asyncio.create_task(_worker()) for _ in range(n_workers)]
+        try:
+            await asyncio.gather(*workers)
+        except Exception:
+            for w in workers:
+                if not w.done():
+                    w.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
+        return [results_by_idx[i] for i in range(next_idx)]

@@ -10,6 +10,7 @@ from .utils.logging_utils import setup_file_logging_if_enabled
 setup_file_logging_if_enabled()
 if TYPE_CHECKING:
     from .api.client import Api as Api
+    from .api.endpoints.resources_api import ResourceUploadItem as ResourceUploadItem
 
     from .dataset.base import DatamintBaseDataset as DatamintBaseDataset
     from .dataset.base import DatamintDatasetException as DatamintDatasetException
@@ -43,6 +44,7 @@ else:
         submodules=['dataset', "examples", "importers"],
         submod_attrs={
             "api.client": ["Api"],
+            "api.endpoints.resources_api": ["ResourceUploadItem"],
             # New modular dataset classes
             "dataset.base": ["DatamintBaseDataset", "DatamintDatasetException"],
             "dataset.factory": ["build_dataset"],
