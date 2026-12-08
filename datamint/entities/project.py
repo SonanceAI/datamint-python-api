@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, PrivateAttr
 from .base_entity import MISSING_FIELD, BaseEntity
 
 if TYPE_CHECKING:
+    from datamint.api.endpoints.model_types import Model
     from datamint.api.endpoints.projects_api import ProjectsApi
     from datamint.entities.annotation_worklist import AnnotationWorklist
 
@@ -63,6 +64,13 @@ class Project(BaseEntity):
     def fetch_worklists(self) -> Sequence['AnnotationWorklist']:
         """Fetch the worklists associated with this project from the API."""
         return self._api.get_worklists(self.id)
+
+    def fetch_models(self, only_deployed: bool = False) -> list['Model']:
+        """Fetch registered models associated with this project."""
+        return self._api._api_instance.models.get_list(
+            project=self,
+            only_deployed=only_deployed,
+        )
 
     def fetch_resources(self) -> Sequence['Resource']:
         """Fetch resources associated with this project from the API,

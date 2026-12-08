@@ -1,10 +1,12 @@
 """Thin wrapper objects over MLflow's model registry entities."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import mlflow.models
 from mlflow.entities.model_registry import ModelVersion as MlflowModelVersion
 from mlflow.entities.model_registry import RegisteredModel as MlflowRegisteredModel
+from mlflow.utils.workspace_context import WorkspaceContext
 
 from datamint._repr_utils import render_html_card, render_text_block
 from datamint.configs import DEFAULT_DEPLOY_MODEL_ALIAS
@@ -147,6 +149,7 @@ class Model:
 
     _raw: MlflowRegisteredModel
     _api: 'ModelsApi'
+    _project_id: str | None = None
 
     def _get_display_fields(self) -> list[tuple[str, str]]:
         """Collect non-empty fields for display purposes."""
@@ -191,14 +194,21 @@ class Model:
     def tags(self) -> dict[str, str]:
         return self._raw.tags
 
+    def _workspace_context(self):
+        if self._project_id is None:
+            return nullcontext()
+        return WorkspaceContext(f"proj-{self._project_id}")
+
     def get_versions(self) -> list[ModelVersion]:
-        raw_versions = self._api._mlflow_client.search_model_versions(f"name='{self.name}'")
+        with self._workspace_context():
+            raw_versions = self._api._mlflow_client.search_model_versions(f"name='{self.name}'")
         return [ModelVersion(_raw=v, _api=self._api) for v in raw_versions]
 
     def get_latest_version(self, alias: str | None = None) -> ModelVersion | None:
         """Most recently created version, or the version at *alias* if given."""
         if alias is not None:
-            raw = self._api._mlflow_client.get_model_version_by_alias(self.name, alias)
+            with self._workspace_context():
+                raw = self._api._mlflow_client.get_model_version_by_alias(self.name, alias)
             return ModelVersion(_raw=raw, _api=self._api) if raw else None
         versions = self.get_versions()
         if not versions:

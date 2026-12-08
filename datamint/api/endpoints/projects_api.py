@@ -1,4 +1,3 @@
-import uuid
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
@@ -22,6 +21,7 @@ if TYPE_CHECKING:
     from datamint.entities.annotation_worklist import AnnotationWorklist
 
     from . import AnnotationWorklistApi, ResourcesApi
+    from .model_types import Model
 
 
 class ProjectsApi(CRUDEntityApi[Project]):
@@ -667,27 +667,25 @@ class ProjectsApi(CRUDEntityApi[Project]):
     # Project models
     # ------------------------------------------------------------------
 
-    def get_models(self, project: str | Project | None = None) -> list[str]:
+    def get_models(self,
+                   project: str | Project | None = None,
+                   only_deployed: bool = False) -> list['Model']:
         """List ML models associated with a project.
 
         Args:
-            project: The project ID or Project instance. Falls back to the
+            project: The project name, ID, or Project instance. Falls back to the
                 session's default project (see `datamint.select_project()`) when omitted.
+            only_deployed: If ``True``, only return models with a deployed image.
 
         Returns:
-            Names of registered models linked to the project.
+            Registered :class:`~datamint.api.endpoints.model_types.Model` instances
+            linked to the project.
         """
         project = self._resolve_project_or_default(project)
-        project_id = self._entid(project)
-        try:
-            uuid.UUID(project_id)
-        except ValueError:
-            project_id = self._entid(self.get_by_name(project_id))
-
-        response = self._api_instance.models._make_request(
-            'GET', f'datamint/api/v1/model-info/get-models/{project_id}'
+        return self._api_instance.models.get_list(
+            project=project,
+            only_deployed=only_deployed,
         )
-        return response.json().get('model_names', [])
 
     def get_worklists(self, project: str | Project | None = None) -> Sequence['AnnotationWorklist']:
         """List annotation worklists for a project.

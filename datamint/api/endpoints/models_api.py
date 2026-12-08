@@ -1,10 +1,13 @@
 """API handler for the model registry, backed by MLflow."""
 from collections.abc import Sequence
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
+import uuid
 
 import httpx
 import mlflow.exceptions
 import mlflow.tracking
+from mlflow.utils.workspace_context import WorkspaceContext
 
 from datamint.exceptions import ItemNotFoundError
 
@@ -52,36 +55,66 @@ class ModelsApi(BaseApi):
             self._projects_api = ProjectsApi(self.config, client=self.client)
         return self._projects_api
 
+    def _resolve_project_id(self, project: 'str | Project') -> str:
+        if not isinstance(project, str):
+            return str(uuid.UUID(project.id))
+        try:
+            return str(uuid.UUID(project))
+        except ValueError:
+            resolved = self.projects_api.get_by_name(project)
+            if resolved is None:
+                raise ItemNotFoundError('Project', {'name': project})
+            return str(uuid.UUID(resolved.id))
+
     def get_list(self,
-                only_deployed: bool = False,
-                max_results: int | None = None) -> list[Model]:
+                 only_deployed: bool = False,
+                 max_results: int | None = None,
+                 project: 'str | Project | None' = None) -> list[Model]:
         """List registered models.
 
         Args:
             only_deployed: If ``True``, only return models with a deployed image.
             max_results: Maximum number of models to return. If ``None``, all
                 registered models are returned (paginating through the registry).
+            project: Optional project (UUID, name, or :class:`~datamint.entities.project.Project`)
+                to scope the query to that project's MLflow workspace.
         """
-        if max_results is not None:
-            raw_models = list(self._mlflow_client.search_registered_models(max_results=max_results))
-        else:
-            raw_models = []
-            page_token = None
-            while True:
-                page = self._mlflow_client.search_registered_models(page_token=page_token)
-                raw_models.extend(page)
-                page_token = page.token
-                if not page_token:
-                    break
+        project_id = self._resolve_project_id(project) if project is not None else None
+        if project_id is not None:
+            from datamint.mlflow.env_utils import ensure_mlflow_configured
+            from datamint.mlflow.tracking.fluent import PROJECT_WORKSPACE_PREFIX
 
-        models = [Model(_raw=m, _api=self) for m in raw_models]
+            ensure_mlflow_configured()
+            ctx = WorkspaceContext(f"{PROJECT_WORKSPACE_PREFIX}{project_id}")
+        else:
+            ctx = nullcontext()
+
+        with ctx:
+            if max_results is not None:
+                raw_models = list(
+                    self._mlflow_client.search_registered_models(max_results=max_results)
+                )
+            else:
+                raw_models = []
+                page_token = None
+                while True:
+                    page = self._mlflow_client.search_registered_models(page_token=page_token)
+                    raw_models.extend(page)
+                    page_token = page.token
+                    if not page_token:
+                        break
+
+        models = [Model(_raw=m, _api=self, _project_id=project_id) for m in raw_models]
         if only_deployed:
             models = [m for m in models if m.is_deployed()]
         return models
 
-    def get_all(self, only_deployed: bool = False, max_results: int | None = None) -> list[Model]:
+    def get_all(self,
+                only_deployed: bool = False,
+                max_results: int | None = None,
+                project: 'str | Project | None' = None) -> list[Model]:
         """Alias for :meth:`get_list`, kept for backwards compatibility with existing call sites."""
-        return self.get_list(only_deployed=only_deployed, max_results=max_results)
+        return self.get_list(only_deployed=only_deployed, max_results=max_results, project=project)
 
     def get_by_name(self, name: str) -> Model | None:
         """Get a registered model by name, or ``None`` if it does not exist."""
