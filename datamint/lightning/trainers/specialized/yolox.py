@@ -36,6 +36,8 @@ class YOLOXTrainer(DetectionTrainer):
         model_size: YOLOX size variant — ``'nano'``, ``'tiny'``, ``'s'``,
             ``'m'``, ``'l'``, or ``'x'``.  Defaults to ``'s'``, which
             balances speed and accuracy for most medical imaging tasks.
+        pretrained: Start from the official COCO weights. Only the class head
+            is trained from scratch. Defaults to ``True``.
         conf_thre: Combined objectness × class-confidence threshold applied
             during NMS at inference time.
         nms_thre: IoU threshold for non-maximum suppression.
@@ -65,6 +67,7 @@ class YOLOXTrainer(DetectionTrainer):
         project: str | Project | None = None,
         *,
         model_size: str = 's',
+        pretrained: bool = True,
         conf_thre: float = 0.25,
         nms_thre: float = 0.45,
         image_size: int | tuple[int, int] = 640,
@@ -104,6 +107,7 @@ class YOLOXTrainer(DetectionTrainer):
             **kwargs,
         )
         self.model_size = model_size
+        self.pretrained = pretrained
         self.conf_thre = conf_thre
         self.nms_thre = nms_thre
         if isinstance(image_size, int):
@@ -114,7 +118,8 @@ class YOLOXTrainer(DetectionTrainer):
     def _model_description(self) -> str:
         if self._user_model is not None:
             return super()._model_description()
-        return f"YOLOX-{self.model_size}"
+        pretrained_str = "COCO pretrained" if self.pretrained else "random init"
+        return f"YOLOX-{self.model_size} ({pretrained_str})"
 
     def _extra_repr_fields(self) -> list[tuple[str, str]]:
         return [
@@ -184,6 +189,7 @@ class YOLOXTrainer(DetectionTrainer):
         return YOLOXModule(
             num_classes=num_classes,
             model_size=self.model_size,
+            pretrained=self.pretrained,
             conf_thre=self.conf_thre,
             nms_thre=self.nms_thre,
             class_names=class_names,
