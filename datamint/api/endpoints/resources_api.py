@@ -28,7 +28,7 @@ from datamint.entities import Channel, Project, Resource
 from datamint.entities.annotation_worklist import AnnotationWorklist
 from datamint.entities.annotations import AnnotationType
 from datamint.entities.annotations.annotation import Annotation
-from datamint.exceptions import ItemNotFoundError, ServerError, ValidationError
+from datamint.exceptions import DatamintException, ItemNotFoundError, ServerError, ValidationError
 from datamint.types import ImagingData
 from datamint.utils.date_utils import to_iso_date_str
 from datamint.utils.collection_utils import ChainedSequence
@@ -566,45 +566,61 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         session = session or self._get_aiohttp_session()
 
         is_plain_seq = isinstance(files_path, (list, tuple))
+        failed_count = 0
 
         async def __upload_single_resource(index: int, item: tuple[dict | None, str | dict | None]):
+            nonlocal failed_count
             segfiles, metadata_file = item
-            if is_plain_seq:
-                file_path = files_path[index]
-                upload_slot = None
-            else:
-                upload_slot = _UploadSlot(self._heavy_upload_slots)
-                await upload_slot.__aenter__()
-                try:
-                    file_path = await asyncio.to_thread(_get_file_path, files_path, index)
-                except BaseException:
-                    upload_slot.release()
-                    raise
+            name: str | None = None
+            succeeded = False
             try:
-                name = file_path.name if is_io_object(file_path) else file_path
-                name = os.path.basename(name)
-                rid = await self._upload_single_resource_async(
-                    file_path=file_path,
-                    mimetype=mimetype,
-                    anonymize=anonymize,
-                    anonymize_retain_codes=anonymize_retain_codes,
-                    tags=tags,
-                    session=session,
-                    mung_filename=mung_filename,
-                    channel=channel,
-                    modality=modality,
-                    publish=publish,
-                    metadata_file=metadata_file,
-                    upload_slot=upload_slot,
-                )
+                if is_plain_seq:
+                    file_path = files_path[index]
+                    upload_slot = None
+                else:
+                    upload_slot = _UploadSlot(self._heavy_upload_slots)
+                    await upload_slot.__aenter__()
+                    try:
+                        file_path = await asyncio.to_thread(_get_file_path, files_path, index)
+                    except BaseException:
+                        upload_slot.release()
+                        raise
+                try:
+                    name = file_path.name if is_io_object(file_path) else file_path
+                    name = os.path.basename(name)
+                    rid = await self._upload_single_resource_async(
+                        file_path=file_path,
+                        mimetype=mimetype,
+                        anonymize=anonymize,
+                        anonymize_retain_codes=anonymize_retain_codes,
+                        tags=tags,
+                        session=session,
+                        mung_filename=mung_filename,
+                        channel=channel,
+                        modality=modality,
+                        publish=publish,
+                        metadata_file=metadata_file,
+                        upload_slot=upload_slot,
+                    )
+                finally:
+                    if upload_slot is not None:
+                        upload_slot.release()
+                succeeded = True
+            except Exception:
+                failed_count += 1
+                raise
             finally:
-                if upload_slot is not None:
-                    upload_slot.release()
-            if progress_bar:
-                progress_bar.update(1)
-                progress_bar.set_postfix(file=name)
-            else:
-                _USER_LOGGER.info(f'"{name}" uploaded')
+                if progress_bar:
+                    progress_bar.update(1)
+                    postfix: dict[str, object] = {}
+                    if name is not None:
+                        postfix['file'] = name
+                    if failed_count > 0:
+                        postfix['failed'] = failed_count
+                    if postfix:
+                        progress_bar.set_postfix(**postfix)
+                elif succeeded and name is not None:
+                    _USER_LOGGER.info(f'"{name}" uploaded')
 
             if segfiles is not None:
                 await self._upload_resource_segmentations_async(rid, segfiles, desc=str(file_path),
@@ -624,7 +640,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                 on_error=on_error,
             )
         except ValueError:
-            msg = "Error preparing upload tasks. Try `assemble_dicom=False`."
+            msg = "Error preparing upload tasks. Try `assemble_dicoms=False` (or `--no-assemble-dicoms` in the CLI)."
             _LOGGER.error(msg)
             _USER_LOGGER.error(msg)
             raise
@@ -855,6 +871,19 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                         "segmentation_files['names'] must have the same length as segmentation_files['files'].")
         return segmentation_files_norm
 
+    def _get_event_loop(self) -> asyncio.AbstractEventLoop:
+        try:
+            return asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        if self._aiohttp_session is not None and not self._aiohttp_session.closed:
+            loop = getattr(self._aiohttp_session, '_loop', None)
+            if loop is not None and not loop.is_closed():
+                return loop
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        return loop
+
     def _run_async_upload(
         self,
         files_path: Sequence[str | IO],
@@ -862,7 +891,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         show_progress_bar: bool,
         **async_kwargs,
     ) -> Sequence[str | Exception]:
-        loop = asyncio.get_event_loop()
+        loop = self._get_event_loop()
         pbar = None
         try:
             if show_progress_bar:
@@ -879,14 +908,19 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         project: Project | str,
         on_error: Literal['raise', 'skip'],
     ) -> None:
-        _USER_LOGGER.info('Adding resources to project')
         resource_ids_succ = [rid for rid in resource_ids if not isinstance(rid, Exception)]
+        if not resource_ids_succ:
+            return
+        _USER_LOGGER.info('Adding resources to project')
         try:
             self.projects_api.add_resources(resource_ids_succ, project)
         except Exception as e:
             _LOGGER.error(f"Error adding resources to project: {e}")
-            if on_error == 'raise':
-                raise
+            proj_name = project.name if isinstance(project, Project) else project
+            raise DatamintException(
+                f"{len(resource_ids_succ)} resource(s) were uploaded, but adding them to "
+                f"project '{proj_name}' failed: {e}"
+            ) from e
 
     def upload_resources(self,
                          files_path: Sequence[str | IO | pydicom.Dataset],
@@ -1021,14 +1055,15 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         if proj is not None:
             self._post_upload_add_to_project(resource_ids, proj, on_error)
 
-        if use_worklist:
+        has_successful_uploads = any(not isinstance(rid, Exception) for rid in resource_ids)
+        if use_worklist and has_successful_uploads:
             worklist_id = self._prepare_upload_worklist(proj, worklist_id, worklist_name, resource_ids,
                                                         normalized_seg_files,
                                                         model_name=model_name,
                                                         ai_segmentations=ai_segmentations)
             if has_segmentations:
                 file_names = [getattr(f, 'name', 'file') if is_io_object(f) else f for f in files_path]
-                resource_ids = asyncio.get_event_loop().run_until_complete(
+                resource_ids = self._get_event_loop().run_until_complete(
                     self._upload_segmentations_of_resources_async(resource_ids, normalized_seg_files,
                                                                   file_names=file_names,
                                                                   on_error=on_error,

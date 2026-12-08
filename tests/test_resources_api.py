@@ -118,3 +118,41 @@ def test_resources_api_upload_resources_preserves_order_and_keepalive(
     assert results[0] == "id-img_0.jpg"
     assert isinstance(results[1], RuntimeError)
     assert results[2] == "id-img_2.jpg"
+
+
+def test_resources_api_post_upload_skips_empty_and_surfaces_add_error(
+    api_config: ApiConfig,
+    make_client,
+) -> None:
+    import pytest
+
+    from datamint.exceptions import DatamintException, ServerError
+
+    with make_client(lambda _: httpx.Response(200)) as client:
+        resources_api = ResourcesApi(api_config, client=client)
+
+        add_calls: list[tuple] = []
+
+        def fake_add_resources(rids, project):
+            add_calls.append((rids, project))
+            raise ServerError("project attach failed", status_code=500)
+
+        resources_api.projects_api.add_resources = fake_add_resources  # type: ignore[method-assign]
+
+        # When every upload failed, add_resources should not be called at all
+        resources_api._post_upload_add_to_project(
+            [RuntimeError("fail-1"), RuntimeError("fail-2")],
+            "MyProj",
+            on_error="skip",
+        )
+        assert add_calls == []
+
+        # When add_resources fails, error must surface even under on_error='skip'
+        with pytest.raises(DatamintException, match="MyProj"):
+            resources_api._post_upload_add_to_project(
+                ["rid-1", RuntimeError("fail-2")],
+                "MyProj",
+                on_error="skip",
+            )
+        assert len(add_calls) == 1
+        assert add_calls[0][0] == ["rid-1"]

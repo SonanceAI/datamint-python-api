@@ -79,6 +79,15 @@ def _has_file_handler(logger: logging.Logger) -> bool:
     return any(getattr(handler, _FILE_HANDLER_MARKER, False) for handler in logger.handlers)
 
 
+def get_active_log_file() -> str | None:
+    """Return the path to the active per-run log file, or None if file logging is disabled."""
+    for logger_name in ('datamint', 'user_logger'):
+        for handler in logging.getLogger(logger_name).handlers:
+            if getattr(handler, _FILE_HANDLER_MARKER, False):
+                return getattr(handler, 'baseFilename', None)
+    return None
+
+
 def setup_file_logging_if_enabled():
     """
     Attaches a per-run file handler to the 'datamint' and 'user_logger' loggers,
