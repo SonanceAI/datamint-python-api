@@ -32,6 +32,8 @@ class YOLOXModule(DatamintLightningModule):
         transform: Eval-time albumentations transform applied in ``predict_image``.
             Set automatically by the trainer; excluded from saved hyperparameters
             so checkpoint serialization is not affected.
+        pretrained: Load the official COCO weights. Every tensor whose shape matches
+            is loaded, so only the class head is trained from scratch.
     """
 
     task_type = TaskType.OBJECT_DETECTION
@@ -45,6 +47,7 @@ class YOLOXModule(DatamintLightningModule):
         lr: float = 1e-4,
         class_names: list[str] | None = None,
         transform: Any = None,
+        pretrained: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(transform=transform, **kwargs)
@@ -54,7 +57,7 @@ class YOLOXModule(DatamintLightningModule):
 
         self.save_hyperparameters(ignore=['class_names', 'transform'])
         self.class_names = class_names
-        self.model = self._build_yolox_model(model_size, num_classes)
+        self.model = self._build_yolox_model(model_size, num_classes, pretrained)
         self.map_metric = self._try_build_map_metric()
 
     # ------------------------------------------------------------------
@@ -62,10 +65,21 @@ class YOLOXModule(DatamintLightningModule):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _build_yolox_model(model_size: str, num_classes: int):
+    def _build_yolox_model(model_size: str, num_classes: int, pretrained: bool):
         import yolox.models as _ym
-        constructor = getattr(_ym, f'yolox_{model_size}')
-        return constructor(num_classes=num_classes)
+        from torch.hub import load_state_dict_from_url
+        from yolox.models.build import _CKPT_FULL_PATH
+
+        # yolox only loads the COCO weights when num_classes == 80, so load all but the class head
+        model = getattr(_ym, f'yolox_{model_size}')(pretrained=False, num_classes=num_classes)
+        if pretrained:
+            ckpt = load_state_dict_from_url(_CKPT_FULL_PATH[f'yolox-{model_size}'], map_location='cpu')
+            ckpt = ckpt.get('model', ckpt)
+            own_state = model.state_dict()
+            ckpt = {k: v for k, v in ckpt.items() if k in own_state and v.shape == own_state[k].shape}
+            model.load_state_dict(ckpt, strict=False)
+            _LOGGER.info(f'Loaded COCO weights for {len(ckpt)}/{len(own_state)} tensors')
+        return model
 
     @staticmethod
     def _try_build_map_metric():
