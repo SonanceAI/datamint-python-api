@@ -51,6 +51,9 @@ class NNUNetTrainer(BaseTrainer):
         num_processes_preprocessing: Workers for nnUNet's preprocessing
             step.  ``None`` lets nnUNet choose.
         max_epochs: Training epochs forwarded to nnUNetTrainer.
+        accelerator: ``'auto'`` (default) uses the GPU when available,
+            otherwise the CPU. ``'gpu'`` raises an error when no GPU is
+            available. ``'cpu'`` forces the CPU.
     """
 
     def __init__(
@@ -66,6 +69,7 @@ class NNUNetTrainer(BaseTrainer):
         channel_names: dict[str, str] | None = None,
         num_processes_preprocessing: int | None = None,
         max_epochs: int = 1000,
+        accelerator: str = 'auto',
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -85,6 +89,7 @@ class NNUNetTrainer(BaseTrainer):
         self.continue_training = continue_training
         self.channel_names = channel_names or {'0': 'CT'}
         self.num_processes_preprocessing = num_processes_preprocessing
+        self.accelerator = accelerator
 
     def _repr_fields(self) -> list[tuple[str, str]]:
         # nnUNet bypasses the Lightning pipeline entirely, so batch size,
@@ -96,6 +101,7 @@ class NNUNetTrainer(BaseTrainer):
             ("Model", f"nnU-Net ({self.configuration})"),
             ("Fold", str(self.fold)),
             ("Max epochs", str(self.max_epochs)),
+            ("Accelerator", self.accelerator),
             ("Continue training", "yes" if self.continue_training else "no"),
             ("MLflow experiment", self.experiment_name),
         ]
@@ -152,6 +158,20 @@ class NNUNetTrainer(BaseTrainer):
         )
 
     # ── nnUNet pipeline helpers ───────────────────────────────────────────────
+
+    def _resolve_device(self):
+        """Map the Lightning-style ``accelerator`` to the torch device used by nnUNet."""
+        import torch
+
+        if self.accelerator in ('gpu', 'cuda'):
+            if not torch.cuda.is_available():
+                raise RuntimeError(f"accelerator='{self.accelerator}' was requested, but no GPU is available.")
+            return torch.device('cuda')
+        if self.accelerator == 'cpu':
+            return torch.device('cpu')
+        if self.accelerator == 'auto':
+            return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        raise ValueError(f"Unsupported accelerator '{self.accelerator}'. Use 'auto', 'gpu' or 'cpu'.")
 
     def _assign_dataset_id(self) -> int:
         """Return the nnUNet dataset ID for this project, assigning one if needed.
@@ -307,7 +327,7 @@ class NNUNetTrainer(BaseTrainer):
             num_processes=(num_proc,),
         )
 
-    def _build_nnunet_trainer(self, dataset_id: int):
+    def _build_nnunet_trainer(self, dataset_id: int, device):
         """Instantiate the nnUNet–MLflow bridge trainer.
 
         Reads ``nnUNetPlans.json`` and ``dataset.json`` from disk (written by
@@ -317,8 +337,7 @@ class NNUNetTrainer(BaseTrainer):
 
         Args:
             dataset_id: nnUNet integer dataset ID.
-            run_id: Active MLflow run ID injected into the bridge for metric
-                logging.
+            device: Torch device used for training.
 
         Returns:
             A configured :class:`_DatamintNNUNetTrainer` instance ready to
@@ -350,9 +369,10 @@ class NNUNetTrainer(BaseTrainer):
             configuration=self.configuration,
             fold=self.fold,
             dataset_json=dataset_json,
+            device=device,
         )
 
-    def _run_prediction(self, dataset_id: int, bridge) -> Path | None:
+    def _run_prediction(self, dataset_id: int, bridge, device) -> Path | None:
         """Run nnUNet inference on the test split and write predictions to disk.
 
         Uses ``nnUNetPredictor.predict_from_files`` on the ``imagesTs/``
@@ -362,6 +382,7 @@ class NNUNetTrainer(BaseTrainer):
         Args:
             dataset_id: nnUNet integer dataset ID.
             bridge: Trained :class:`_DatamintNNUNetTrainer` instance.
+            device: Torch device used for inference.
 
         Returns:
             Path to the predictions directory, or ``None`` if there are no
@@ -378,7 +399,7 @@ class NNUNetTrainer(BaseTrainer):
         use_folds = ('all',) if self.fold == 'all' else (self.fold,)
         rprint(f"[bold]→[/bold] Running nnUNet prediction on test split (folds={use_folds})…")
 
-        predictor = _pred_mod.nnUNetPredictor()
+        predictor = _pred_mod.nnUNetPredictor(device=device)
         predictor.initialize_from_trained_model_folder(
             model_training_output_dir=bridge.output_folder_base,
             use_folds=use_folds,
@@ -447,6 +468,8 @@ class NNUNetTrainer(BaseTrainer):
         Returns:
             ``{'bridge': bridge}`` — the trained bridge instance.
         """
+        # resolved first so a missing GPU fails before the long export and preprocessing steps
+        device = self._resolve_device()
         dataset_id = self._assign_dataset_id()
         self._set_nnunet_env()
 
@@ -485,7 +508,7 @@ class NNUNetTrainer(BaseTrainer):
 
         with self._start_mlflow_run() as run:
             run_id = run.info.run_id
-            bridge = self._build_nnunet_trainer(dataset_id)
+            bridge = self._build_nnunet_trainer(dataset_id, device)
             bridge.num_epochs = self.max_epochs
             if self.continue_training:
                 from nnunetv2.run.run_training import maybe_load_checkpoint
@@ -493,7 +516,7 @@ class NNUNetTrainer(BaseTrainer):
                 rprint("[bold]→[/bold] Resuming training from existing checkpoint.")
             rprint(f"[bold]→[/bold] Starting nnUNet training (epochs={self.max_epochs}, fold={self.fold}, configuration='{self.configuration}')…")
             bridge.run_training()
-            pred_dir = self._run_prediction(dataset_id, bridge)
+            pred_dir = self._run_prediction(dataset_id, bridge, device)
             self._import_predictions(dataset_id, pred_dir)
             self._build_deploy_adapter(dataset_id, bridge)
             mlflow.register_model(f"runs:/{run_id}/nnunet_model", model_name)
