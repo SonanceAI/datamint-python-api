@@ -370,7 +370,7 @@ Four datasets are available, one per supported task type:
 
 - ``bccd``: Blood cell object detection (`BCCD <https://github.com/Shenggan/BCCD_Dataset>`_).
 - ``busi``: Breast ultrasound 2D segmentation (`BUSI <https://www.kaggle.com/datasets/sabahesaraki/breast-ultrasound-images-dataset>`_).
-- ``synapse``: Multi-organ CT 3D segmentation (`Synapse <https://www.kaggle.com/datasets/dogcdt/synapse>`_).
+- ``synapse``: Multi-organ CT 3D segmentation (`Synapse <https://www.kaggle.com/datasets/shinjinidey/synapse-dataset>`_).
 - ``fracatlas``: Fracture image classification (`FracAtlas <https://doi.org/10.6084/m9.figshare.22363012>`_).
 
 Downloaded data is cached under ``~/.datamint/examples/<dataset>/`` so re-running the same

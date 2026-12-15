@@ -236,6 +236,7 @@ class YOLOXModule(DatamintLightningModule):
         with torch.no_grad():
             for res in model_input:
                 img_np = np.array(res.fetch_file_data(auto_convert=True, use_cache=True))
+                h, w = img_np.shape[:2]
 
                 if self.transform is not None:
                     aug = self.transform(image=img_np, bboxes=[], labels=[], identifiers=[])
@@ -247,10 +248,17 @@ class YOLOXModule(DatamintLightningModule):
                 preds = yolox_postprocess(raw, self.hparams['num_classes'],
                                           self.hparams['conf_thre'], self.hparams['nms_thre'])
 
+                # boxes come in the transformed image size; scale them back to the original image
+                in_h, in_w = tensor.shape[-2:]
+                scale_x, scale_y = w / in_w, h / in_h
+
                 boxes: list[BoxAnnotation] = []
                 if preds[0] is not None:
                     for det in preds[0]:
                         x1, y1, x2, y2 = det[:4].tolist()
+                        x1, x2 = (min(max(x * scale_x, 0.0), w) for x in (x1, x2))
+                        y1, y2 = (min(max(y * scale_y, 0.0), h) for y in (y1, y2))
+                        score = float(det[4] * det[5])
                         cls_idx = int(det[6].item())
                         # Resolve integer index back to the semantic class name.
                         if self.class_names and cls_idx < len(self.class_names):
@@ -261,6 +269,7 @@ class YOLOXModule(DatamintLightningModule):
                             point1=(x1, y1),
                             point2=(x2, y2),
                             identifier=class_name,
+                            confiability=score,
                         ))
                 all_preds.append(boxes)
 

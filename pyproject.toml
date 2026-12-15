@@ -1,7 +1,7 @@
 [project]
 name = "datamint"
 description = "A library for interacting with the Datamint API, designed for efficient data management, processing and Deep Learning workflows."
-version = "2.57.1"
+version = "2.60.0"
 dynamic = ["dependencies"]
 requires-python = ">=3.10"
 readme = "README.md"
@@ -52,7 +52,8 @@ aiohttp = "^3.0.0"
 nest-asyncio = "^1.0.0"
 humanize = "^4.0.0"
 rich = ">=10.0.0"
-nibabel = ">=4.0.0"
+# nibabel 5.5 reads the file in get_fdata() even when cached, which breaks NIfTI loaded from a closed gzip stream
+nibabel = ">=4.0.0,<5.5"
 pylibjpeg = { version = "^2.0.0" }
 pylibjpeg-libjpeg = { version = "^2.0.0" }
 opencv-python = ">=4.0.0"
@@ -89,7 +90,6 @@ setuptools = { version = ">=57.0", optional = true }
 nnunetv2 = { version = ">=2.4,<3.0", optional = true }
 filelock = { version = ">=3.0", optional = true }
 yolox-datamint = { version = ">=0.3.1", optional = true }
-h5py = { version = ">=3.0", optional = true }
 # Dev dependencies: also exposed as the `dev` extra so `pip install .[dev]` works.
 # Keep in sync with [tool.poetry.group.dev.dependencies].
 pytest = { version = "^9.0.3", optional = true }
@@ -114,7 +114,6 @@ docs = ["sphinx", "sphinx-rtd-theme", "sphinx-tabs", "sphinx-rtd-dark-mode", "se
 dev = ["pytest", "pytest-cov", "responses", "aioresponses", "respx", "ruff"]
 nnunet = ["nnunetv2", "filelock"]
 detection = ["yolox-datamint"]
-examples = ["h5py"]
 
 [build-system]
 requires = ["poetry-core>=2.0.0"]
