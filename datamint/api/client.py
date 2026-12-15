@@ -105,7 +105,7 @@ class Api:
             )
             mlflow_server_url = server_url
         else:
-            _LOGGER.debug("Derived MLflow server URL '%s' from API URL '%s'", mlflow_server_url, server_url)
+            _LOGGER.info("Derived MLflow server URL '%s' from API URL '%s'", mlflow_server_url, server_url)
         self.mlflow_config = ApiConfig(
             server_url=mlflow_server_url,
             api_key=api_key,

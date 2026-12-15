@@ -18,6 +18,7 @@ def trainer():
     t = YOLOXTrainer.__new__(YOLOXTrainer)
     t.dataset = ds
     t.model_size = 's'
+    t.pretrained = True
     t.conf_thre = 0.25
     t.nms_thre = 0.45
     t.image_size = (640, 640)

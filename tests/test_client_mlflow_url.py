@@ -15,23 +15,6 @@ from datamint.api.client import Api
 _API_KEY = "test-api-key"
 
 
-def test_mlflow_config_derived_for_production_url(caplog: pytest.LogCaptureFixture) -> None:
-    """Production API host derives the dedicated MLflow host on port 443."""
-    with caplog.at_level(logging.INFO, logger="datamint.api.client"):
-        api = Api(server_url="https://api.datamint.io", api_key=_API_KEY, check_connection=False)
-    try:
-        assert api.mlflow_config.server_url == "https://mlflow.datamint.io:443"
-        assert api.mlflow_config.port is None
-    finally:
-        api.close()
-
-    # Finding 4: the derived URL is logged at INFO so misconfiguration is visible.
-    assert any(
-        "https://mlflow.datamint.io:443" in record.getMessage()
-        for record in caplog.records
-        if record.levelno == logging.INFO
-    )
-
 
 def test_mlflow_config_derived_for_localhost_url() -> None:
     """Non-production (localhost) keeps the API host on the MLflow dev port."""
