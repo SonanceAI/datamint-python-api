@@ -49,7 +49,8 @@ aiohttp = "^3.0.0"
 nest-asyncio = "^1.0.0"
 humanize = "^4.0.0"
 rich = ">=10.0.0"
-nibabel = ">=4.0.0"
+# nibabel 5.5 reads the file in get_fdata() even when cached, which breaks NIfTI loaded from a closed gzip stream
+nibabel = ">=4.0.0,<5.5"
 pylibjpeg = { version = "^2.0.0" }
 pylibjpeg-libjpeg = { version = "^2.0.0" }
 opencv-python = ">=4.0.0"
