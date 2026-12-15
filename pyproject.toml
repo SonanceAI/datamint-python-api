@@ -19,6 +19,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
     "Typing :: Typed",
 ]
+dependencies = [
+    "httpx>=0.28.1",
+]
 
 [project.urls]
 Homepage = "https://datamint.io"
@@ -121,6 +124,8 @@ build-backend = "poetry.core.masonry.api"
 dev = [
     "ipykernel>=7.3.0",
     "ipywidgets>=8.1.9",
+    "pytest>=9.2.0",
+    "respx>=0.23.1",
 ]
 
 [tool.poetry.plugins."mlflow.tracking_store"]
