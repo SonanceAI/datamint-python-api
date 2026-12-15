@@ -1,66 +1,57 @@
-import nibabel as nib
-import numpy as np
+import gzip
+import shutil
 
 from datamint import Api
 from datamint.entities import Project
 
 from . import _common, _download
 
-_SYNAPSE_KAGGLE_HANDLE = 'dogcdt/synapse'
+_SYNAPSE_KAGGLE_HANDLE = 'shinjinidey/synapse-dataset'
 _DATASET_NAME = 'Synapse Segmentation Example'
-_DESCRIPTION = ('Synapse Multi-Organ CT 3D segmentation example dataset, '
+_DESCRIPTION = ('Synapse Multi-Organ CT 3D segmentation example dataset (BTCV abdomen, 30 volumes), '
                'auto-populated by datamint.examples.synapse_dataset.')
 
 _SYNAPSE_CLASSES = {
-    1: 'aorta',
-    2: 'gallbladder',
-    3: 'spleen',
-    4: 'left_kidney',
-    5: 'right_kidney',
+    1: 'spleen',
+    2: 'right_kidney',
+    3: 'left_kidney',
+    4: 'gallbladder',
+    5: 'esophagus',
     6: 'liver',
     7: 'stomach',
-    8: 'pancreas',
+    8: 'aorta',
+    9: 'inferior_vena_cava',
+    10: 'portal_and_splenic_vein',
+    11: 'pancreas',
+    12: 'right_adrenal_gland',
+    13: 'left_adrenal_gland',
 }
 
 
-def _convert_to_nifti(data_dir):
-    try:
-        import h5py
-    except ImportError as e:
-        raise ImportError(
-            "h5py is required to convert the Synapse dataset's HDF5 volumes to NIfTI. "
-            'Run: pip install h5py'
-        ) from e
-
-    h5_dir = data_dir / 'Synapse' / 'test_vol_h5'
-    h5_files = sorted(h5_dir.glob('*.npy.gz')) or sorted(h5_dir.glob('*.h5'))
-
-    nii_dir = data_dir / 'nifti' / 'images'
-    label_dir = data_dir / 'nifti' / 'labels'
-    nii_dir.mkdir(parents=True, exist_ok=True)
-    label_dir.mkdir(parents=True, exist_ok=True)
+def _gzip_volumes(data_dir):
+    """Compress the raw ``.nii`` files to ``.nii.gz`` to cut the upload size (labels shrink the most)."""
+    nii_dir = data_dir / 'nifti'
+    (nii_dir / 'images').mkdir(parents=True, exist_ok=True)
+    (nii_dir / 'labels').mkdir(parents=True, exist_ok=True)
 
     image_paths = []
     label_paths = []
 
-    for h5_path in h5_files:
-        case_id = h5_path.stem.split('.')[0]  # 'case0001.npy.h5' -> 'case0001'
-        nii_path = nii_dir / f'{case_id}.nii.gz'
-        lbl_path = label_dir / f'{case_id}_label.nii.gz'
+    for img_path in sorted((data_dir / 'img').glob('img*.nii')):
+        case_id = img_path.stem.removeprefix('img')  # 'img0001.nii' -> '0001'
+        lbl_path = data_dir / 'label' / f'label{case_id}.nii'
+        if not lbl_path.exists():
+            continue
 
-        if not nii_path.exists() or not lbl_path.exists():
-            with h5py.File(h5_path, 'r') as f:
-                image = f['image'][:]  # (H, W, D) float
-                label = f['label'][:]  # (H, W, D) int
+        out_img = nii_dir / 'images' / f'case{case_id}.nii.gz'
+        out_lbl = nii_dir / 'labels' / f'case{case_id}_label.nii.gz'
+        for src, dst in ((img_path, out_img), (lbl_path, out_lbl)):
+            if not dst.exists():
+                with open(src, 'rb') as f_in, gzip.open(dst, 'wb') as f_out:
+                    shutil.copyfileobj(f_in, f_out)
 
-            image = image[::2, ::2, :]  # downsample in-plane
-            label = label[::2, ::2, :]
-
-            nib.save(nib.Nifti1Image(image.astype(np.float32), affine=np.eye(4)), nii_path)
-            nib.save(nib.Nifti1Image(label.astype(np.uint8), affine=np.eye(4)), lbl_path)
-
-        image_paths.append(nii_path)
-        label_paths.append(lbl_path)
+        image_paths.append(out_img)
+        label_paths.append(out_lbl)
 
     return image_paths, label_paths
 
@@ -68,7 +59,10 @@ def _convert_to_nifti(data_dir):
 def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project:
     """Download the Synapse Multi-Organ CT dataset and upload it as a Datamint project.
 
-    Source: https://www.kaggle.com/datasets/dogcdt/synapse.
+    30 abdominal CT volumes with 13 organs segmented, from the MICCAI 2015 Multi-Atlas
+    Labeling Beyond the Cranial Vault (BTCV) challenge. 
+
+    Source: https://www.kaggle.com/datasets/shinjinidey/synapse-dataset.
     """
     api = api or Api()
 
@@ -76,8 +70,8 @@ def create(project_name: str = _DATASET_NAME, api: Api | None = None) -> Project
     if existing is not None:
         return existing
 
-    data_dir = _download.download_kaggle(_SYNAPSE_KAGGLE_HANDLE, 'synapse')
-    image_paths, label_paths = _convert_to_nifti(data_dir)
+    data_dir = _download.download_kaggle(_SYNAPSE_KAGGLE_HANDLE, 'synapse_btcv')
+    image_paths, label_paths = _gzip_volumes(data_dir)
     if not image_paths:
         raise FileNotFoundError(f'No Synapse volumes found in {data_dir}. '
                                 f'Delete {data_dir} to download the dataset again.')
