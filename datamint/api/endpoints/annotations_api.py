@@ -232,7 +232,9 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
                                           ) -> Sequence[Sequence[Annotation]]:
             resource_annotations_map : dict[str, list[Annotation]] = {rid: [] for rid in resource_ids}
             for ann in annotations:
-                resource_annotations_map[ann.resource_id].append(ann)
+                if ann.resource_id is None:
+                    continue
+                resource_annotations_map.setdefault(ann.resource_id, []).append(ann)
             return [resource_annotations_map[rid] for rid in resource_ids]
 
         # Build search payload according to POST /annotations/search schema
@@ -445,10 +447,13 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
             black_pixel = (0, 0, 0)
             rgb_unique_vals = [rgb for rgb in rgb_unique_vals if rgb != black_pixel]
 
-            rgb_name_map: dict[tuple[int, int, int] | str, str] = {}
+            rgb_name_map: dict[tuple[int, int, int] | int | str, str] = {}
             for key, value in name.items():
                 if key == 'default':
                     rgb_name_map['default'] = value
+                elif isinstance(key, int):
+                    # Grayscale name maps use the scalar pixel value as key.
+                    rgb_name_map[(key, key, key)] = value
                 elif isinstance(key, tuple) and len(key) >= 3:
                     rgb_name_map[(int(key[0]), int(key[1]), int(key[2]))] = value
 
@@ -761,7 +766,7 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
 
     def upload_volume_segmentation(self,
                                    resource: str | Resource,
-                                   file_path: str | Path | np.ndarray,
+                                   file_path: str | Path | np.ndarray | Nifti1Image,
                                    name: dict[int, str] | None = None,
                                    imported_from: str | None = None,
                                    worklist_id: str | None = None,
@@ -842,7 +847,7 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
 
     def upload_segmentations(self,
                              resource: str | Resource,
-                             file_path: str | Path | np.ndarray,
+                             file_path: str | Path | np.ndarray | Image.Image,
                              name: str | dict[int, str] | dict[tuple, str] | None = None,
                              frame_index: int | list[int] | None = None,
                              imported_from: str | None = None,
@@ -916,6 +921,8 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
 
         if isinstance(file_path, Path):
             file_path = str(file_path)
+        elif isinstance(file_path, Image.Image):
+            file_path = self._pil_image_to_segmentation_array(file_path)
 
         if isinstance(file_path, str) and not os.path.exists(file_path):
             raise FileNotFoundError(f"File {file_path} not found.")
@@ -994,7 +1001,7 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
 
     @staticmethod
     def _get_segmentation_names_rgb(uniq_rgb_vals: Sequence[tuple[int, int, int]],
-                                    names: dict[tuple[int, int, int] | str, str]
+                                    names: dict[tuple[int, int, int] | int | str, str]
                                     ) -> list[str]:
         """
         Generate segmentation names for RGB combinations.
@@ -1008,7 +1015,11 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
         """
         result = []
         for rgb_tuple in uniq_rgb_vals:
-            seg_name = names.get(rgb_tuple, names.get('default', f'seg_{"_".join(map(str, rgb_tuple))}'))
+            seg_name = names.get(rgb_tuple)
+            if seg_name is None and rgb_tuple[0] == rgb_tuple[1] == rgb_tuple[2]:
+                seg_name = names.get(rgb_tuple[0])
+            if seg_name is None:
+                seg_name = names.get('default', f'seg_{"_".join(map(str, rgb_tuple))}')
             if seg_name is None:
                 if rgb_tuple[0] == rgb_tuple[1] and rgb_tuple[1] == rgb_tuple[2]:
                     msg = f"Provide a name for {rgb_tuple} or {rgb_tuple[0]} or use 'default' key."
@@ -1098,7 +1109,7 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
 
     async def _upload_volume_segmentation_async(self,
                                                 resource_id: str,
-                                                file_path: str | np.ndarray,
+                                                file_path: str | np.ndarray | Nifti1Image,
                                                 name: str | dict[int, str] | dict[tuple, str] | None,
                                                 imported_from: str | None = None,
                                                 worklist_id: str | None = None,
@@ -1163,9 +1174,13 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
                     )
             else:
                 raise ValueError(f"Volume upload not supported for file format: {file_path}")
-        elif isinstance(file_path, np.ndarray):
-            # Convert numpy array to NIfTI in-memory and upload
-            img = Nifti1Image(file_path, affine=np.eye(4))
+        elif isinstance(file_path, (np.ndarray, Nifti1Image)):
+            # Convert numpy array / NIfTI image to NIfTI bytes in-memory and upload
+            img = (
+                Nifti1Image(file_path, affine=np.eye(4))
+                if isinstance(file_path, np.ndarray)
+                else file_path
+            )
             bio = BytesIO()
             file_map = Nifti1Image.make_file_map({'image': bio, 'header': bio})
             img.to_file_map(file_map)
@@ -1187,9 +1202,26 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
             raise ValueError(f"Unsupported file_path type for volume upload: {type(file_path)}")
 
     @staticmethod
-    def _generate_segmentation_frames(file_path: str | np.ndarray,
+    def _pil_image_to_segmentation_array(image: Image.Image) -> np.ndarray:
+        """Convert a PIL image to the array layout expected by segmentation uploads.
+
+        Color images are returned channel-first as ``(C, height, width, 1)`` so
+        they are treated as a single color frame. Grayscale images keep their
+        ``(height, width)`` layout and are normalized later.
+        """
+        array = np.array(image)
+        if array.ndim == 3 and array.shape[-1] in (3, 4):
+            return np.moveaxis(array, -1, 0)[..., np.newaxis]
+        return array
+
+    @staticmethod
+    def _generate_segmentation_frames(file_path: str | np.ndarray | Image.Image | Nifti1Image,
                                       transpose_segmentation: bool = False
                                       ) -> tuple[int, Generator[np.ndarray, None, None]]:
+        if isinstance(file_path, Image.Image):
+            file_path = AnnotationsApi._pil_image_to_segmentation_array(file_path)
+        elif isinstance(file_path, Nifti1Image):
+            file_path = file_path.get_fdata()
         if not isinstance(file_path, (str, np.ndarray)):
             raise ValueError(f"Unsupported file type: {type(file_path)}")
 
@@ -1224,13 +1256,17 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
         elif file_path.endswith('.png'):
             with Image.open(file_path) as img:
                 img_array = np.array(img)
-                normalized_imgs = AnnotationsApi._normalize_segmentation_array(img_array)
+                if img_array.ndim == 3 and img_array.shape[-1] in (3, 4):
+                    # Color PNG: channel-last -> (#channels, H, W, 1) single frame.
+                    normalized_imgs = np.moveaxis(img_array, -1, 0)[..., np.newaxis]
+                else:
+                    normalized_imgs = AnnotationsApi._normalize_segmentation_array(img_array)
 
                 if transpose_segmentation:
                     normalized_imgs = normalized_imgs.transpose(0, 2, 1, 3)
 
                 frames = AnnotationsApi._numpy_to_rgb_frames(normalized_imgs)
-                nframes = 1
+                nframes = normalized_imgs.shape[3]
         else:
             raise ValueError(f"Unsupported file format of '{file_path}'")
 
@@ -2208,16 +2244,16 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
         nest_asyncio.apply()
 
         async def _download_all_async():
-            async with aiohttp.ClientSession() as session:
-                tasks = [
-                    self._async_download_segmentation_file(
-                        annotation, save_path=path, session=session, progress_bar=progress_bar)
-                    for annotation, path in zip(annotations, save_paths)
-                ]
-                return await asyncio.gather(*tasks)
+            session = self._get_aiohttp_session()
+            tasks = [
+                self._async_download_segmentation_file(
+                    annotation, save_path=path, session=session, progress_bar=progress_bar)
+                for annotation, path in zip(annotations, save_paths)
+            ]
+            return await asyncio.gather(*tasks)
 
-        if isinstance(save_paths, str):
-            save_paths = [os.path.join(save_paths, self._entid(ann))
+        if isinstance(save_paths, (str, Path)):
+            save_paths = [os.path.join(os.fspath(save_paths), self._entid(ann))
                           for ann in annotations]
 
         with tqdm(total=len(annotations), desc="Downloading segmentations", unit="file") as progress_bar:

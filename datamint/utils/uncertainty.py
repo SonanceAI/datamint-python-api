@@ -23,6 +23,8 @@ def categorical_entropy(probs: Tensor, dim: int = -1) -> Tensor:
     """
     num_classes = probs.shape[dim]
     ent = -(probs * torch.log(probs + _EPS)).sum(dim=dim)
+    if num_classes <= 1:
+        return torch.zeros_like(ent)
     return ent / torch.log(torch.tensor(float(num_classes), device=probs.device))
 
 

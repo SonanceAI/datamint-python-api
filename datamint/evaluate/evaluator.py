@@ -263,9 +263,14 @@ class Evaluator:
 
         version = resolved.version
         assert version is not None
+        predict_fn = (
+            api.inference.predict_volume
+            if self._task_type(resolved) == TaskType.VOLUME_SEGMENTATION
+            else api.inference.predict_image
+        )
         predictions: list[list[Annotation]] = []
         for resource in resources:
-            job = api.inference.predict_image(
+            job = predict_fn(
                 model_name=version.name,
                 model_version=int(version.version),
                 resource_id=resource.id,

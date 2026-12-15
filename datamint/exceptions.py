@@ -27,6 +27,7 @@ class ItemNotFoundError(DatamintException):
     def __init__(self, item_type: str, params: dict):
         self.item_type = item_type
         self.params = params
+        super().__init__(item_type, params)
 
     @property
     def resource_type(self):
@@ -35,10 +36,12 @@ class ItemNotFoundError(DatamintException):
     @resource_type.setter
     def resource_type(self, value: str):  # Alias kept for backward compatibility.
         self.item_type = value
+        self.args = (self.item_type, self.params)
 
     def set_params(self, resource_type: str, params: dict):
         self.item_type = resource_type
         self.params = params
+        self.args = (resource_type, params)
 
     def __str__(self):
         return f"Item '{self.item_type}' not found for parameters: {self.params}"
@@ -51,9 +54,9 @@ class EntityAlreadyExistsError(DatamintException):
     """Raised when trying to create an entity that already exists."""
 
     def __init__(self, entity_type: str, params: dict):
-        super().__init__()
         self.entity_type = entity_type
         self.params = params
+        super().__init__(entity_type, params)
 
     def __str__(self) -> str:
         return f"Entity '{self.entity_type}' already exists for parameters: {self.params}"

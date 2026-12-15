@@ -386,11 +386,17 @@ class DatamintBaseDataset(ABC, torch.utils.data.Dataset):
         sub-APIs back into the individual entity objects.
         """
         from datamint.entities import Resource
+        from datamint.entities.sliced_resource_base import SlicedResourceBase
+
         resources_api = self._api.resources
         annotations_api = self._api.annotations
         projects_api = self._api.projects
         for res in self.resources:
-            if isinstance(res, Resource) or (hasattr(res, '_api') and res._api is not None):
+            if isinstance(res, SlicedResourceBase):
+                parent = getattr(res, '_parent', None)
+                if parent is not None:
+                    parent._api = resources_api
+            elif isinstance(res, Resource) or (hasattr(res, '_api') and res._api is not None):
                 res._api = resources_api
         if self.project is not None:
             self.project._api = projects_api

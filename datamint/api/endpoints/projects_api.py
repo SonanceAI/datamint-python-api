@@ -185,7 +185,7 @@ class ProjectsApi(CRUDEntityApi[Project]):
         if include_archived:
             projects = self.get_list(params={'includeArchived': True})
         else:
-            projects = self.get_all()
+            projects = self.get_list()
         for project in projects:
             if project.name == name:
                 return project

@@ -9,7 +9,7 @@ import aiohttp
 import httpx
 
 from datamint.entities.base_entity import BaseEntity
-from datamint.exceptions import ItemNotFoundError, ServerError
+from datamint.exceptions import ItemNotFoundError, ServerError, ValidationError
 
 from .base_api import ApiConfig, BaseApi
 
@@ -126,16 +126,28 @@ class EntityBaseApi(BaseApi, Generic[T]):
                                                    **kwargs) as resp:
             return await resp.json()
 
+    @contextlib.contextmanager
     def _stream_entity_request(self,
                                method: str,
                                entity_id: str,
                                add_path: str = '',
                                **kwargs):
+        self._validate_entity_id(entity_id)
         try:
-            self._validate_entity_id(entity_id)
-            return self._stream_request(method, self._build_entity_path(entity_id, add_path), **kwargs)
+            with self._stream_request(method,
+                                      self._build_entity_path(entity_id, add_path),
+                                      **kwargs) as response:
+                yield response
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 404:
+                raise ItemNotFoundError(self.endpoint_base, {'id': entity_id}) from e
+            raise
+        except ItemNotFoundError as e:
+            e.set_params(self.endpoint_base, {'id': entity_id})
+            raise
+        except ValidationError as e:
+            cause = e.__cause__
+            if isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code == 404:
                 raise ItemNotFoundError(self.endpoint_base, {'id': entity_id}) from e
             raise
 
@@ -223,7 +235,7 @@ class EntityBaseApi(BaseApi, Generic[T]):
         respdata = await self._make_request_async_json('POST',
                                                        f'/{self.endpoint_base}',
                                                        json=entity_data)
-        if 'error' in respdata:
+        if isinstance(respdata, dict) and 'error' in respdata:
             raise ServerError(respdata['error'])
         if isinstance(respdata, str):
             return respdata

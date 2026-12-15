@@ -54,8 +54,7 @@ class Project(BaseEntity):
     dataset_id: str
     archived: bool
     resource_count: int
-    description: str | None
-    archived: bool
+    description: str | None = None
     most_recent_experiment: str | None = Field(default=MISSING_FIELD)
     annotators: list[_ProjectAnnotatorInfo] = Field(default=MISSING_FIELD)
 

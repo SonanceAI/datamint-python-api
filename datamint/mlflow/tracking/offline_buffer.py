@@ -13,6 +13,9 @@ from typing import Any
 import datamint.configs
 
 _LOGGER = logging.getLogger(__name__)
+#: Shared across all instances so independent ``OfflineLogBuffer(run_id)``
+#: objects operating on the same run file do not race each other.
+_BUFFER_LOCK = threading.Lock()
 
 
 def _default_buffer_root() -> Path:
@@ -30,19 +33,18 @@ class OfflineLogBuffer:
         root = Path(buffer_root) if buffer_root is not None else _default_buffer_root()
         self._run_dir = root / run_id
         self._file_path = self._run_dir / 'entries.jsonl'
-        self._lock = threading.Lock()
 
     def append(self, kind: str, data: dict[str, Any]) -> None:
         """Append one log entry. `kind` is 'metric', 'param', or 'tag'."""
         entry = {"kind": kind, "data": data}
-        with self._lock:
+        with _BUFFER_LOCK:
             self._run_dir.mkdir(parents=True, exist_ok=True)
             with open(self._file_path, 'a') as f:
                 f.write(json.dumps(entry) + '\n')
 
     def read_all(self) -> list[dict[str, Any]]:
         """Read every buffered entry, in the order they were appended."""
-        with self._lock:
+        with _BUFFER_LOCK:
             if not self._file_path.exists():
                 return []
             with open(self._file_path) as f:
@@ -58,7 +60,7 @@ class OfflineLogBuffer:
 
     def clear(self) -> None:
         """Delete all buffered entries for this run."""
-        with self._lock:
+        with _BUFFER_LOCK:
             if self._file_path.exists():
                 self._file_path.unlink()
 

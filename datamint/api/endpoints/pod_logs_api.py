@@ -150,37 +150,37 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
             httpx.HTTPStatusError: If the server returns another error status.
         """
         params: dict[str, Any] = {'tag': tag, 'interval': interval}
-        with self._stream_request('GET', self._pod_path(model_name, 'stream'), params=params) as resp:
-            if resp.status_code == 404:
-                raise ItemNotFoundError(
-                    'pod-logs', {'model_name': model_name, 'tag': tag})
-            resp.raise_for_status()
-            # Standard SSE framing carries the event name on ``event:`` lines;
-            # the DataMint server also embeds it inside the JSON payload, so
-            # both are honored (the payload value takes precedence).
-            sse_event_name: str | None = None
-            for line in resp.iter_lines():
-                if line.startswith('event:'):
-                    sse_event_name = line[len('event:'):].strip()
-                    continue
-                if not line.startswith('data:'):
-                    continue
-                payload = line[len('data:'):].strip()
-                if not payload:
-                    continue
-                try:
-                    event = json.loads(payload)
-                except json.JSONDecodeError:
-                    # Bare-text payload: treat the whole line as a log line
-                    yield payload
-                    continue
-                if not isinstance(event, dict):
-                    # Non-object JSON payload: treat it as a log line
-                    yield str(event)
-                    continue
-                event_name = event.get('event', sse_event_name)
-                if event_name == _STREAM_END_EVENT:
-                    return
-                log_line = event.get('line', event.get('log'))
-                if log_line is not None:
-                    yield str(log_line)
+        try:
+            with self._stream_request('GET', self._pod_path(model_name, 'stream'), params=params) as resp:
+                # Standard SSE framing carries the event name on ``event:`` lines;
+                # the DataMint server also embeds it inside the JSON payload, so
+                # both are honored (the payload value takes precedence).
+                sse_event_name: str | None = None
+                for line in resp.iter_lines():
+                    if line.startswith('event:'):
+                        sse_event_name = line[len('event:'):].strip()
+                        continue
+                    if not line.startswith('data:'):
+                        continue
+                    payload = line[len('data:'):].strip()
+                    if not payload:
+                        continue
+                    try:
+                        event = json.loads(payload)
+                    except json.JSONDecodeError:
+                        # Bare-text payload: treat the whole line as a log line
+                        yield payload
+                        continue
+                    if not isinstance(event, dict):
+                        # Non-object JSON payload: treat it as a log line
+                        yield str(event)
+                        continue
+                    event_name = event.get('event', sse_event_name)
+                    if event_name == _STREAM_END_EVENT:
+                        return
+                    log_line = event.get('line', event.get('log'))
+                    if log_line is not None:
+                        yield str(log_line)
+        except (ItemNotFoundError, ValidationError) as e:
+            self._raise_if_not_found(e, model_name, tag)
+            raise

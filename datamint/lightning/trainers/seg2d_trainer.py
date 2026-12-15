@@ -64,6 +64,7 @@ class SemanticSegmentation2DTrainer(SegmentationTrainer):
         slice_axis: ViewPlane | int | None = None,
         model: L.LightningModule | type[L.LightningModule] | None = None,
         in_channels: int = 3,
+        encoder_name: str = 'resnet34',
         trainer_kwargs: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
@@ -71,6 +72,7 @@ class SemanticSegmentation2DTrainer(SegmentationTrainer):
                          trainer_kwargs=trainer_kwargs,
                          **kwargs)
         self.in_channels = in_channels
+        self.encoder_name = encoder_name
         self.slice_axis: ViewPlane | int | None = slice_axis
         if isinstance(image_size, int):
             self.image_size = (image_size, image_size)
@@ -81,6 +83,19 @@ class SemanticSegmentation2DTrainer(SegmentationTrainer):
     def _extra_repr_fields(self) -> list[tuple[str, str]]:
         image_size = f"{self.image_size[0]}×{self.image_size[1]}" if self.image_size else "auto (no resize)"
         return [*super()._extra_repr_fields(), ("Image size", image_size)]
+
+    @override
+    def _build_model(self, loss_fn, metrics):
+        from datamint.lightning.trainers.lightning_modules import UNetPPModule
+        return UNetPPModule(
+            encoder_name=self.encoder_name,
+            in_channels=self.in_channels,
+            num_classes=len(self.dataset.seglabel_list),
+            loss_fn=loss_fn,
+            metrics_factories=metrics,
+            class_names=list(self.dataset.seglabel_list),
+            image_size=self.image_size,
+        )
 
     def _build_dataset(self, project: str | Project, **kwargs: Any) -> ImageDataset | SlicedVolumeDataset:
         default_params = {

@@ -522,24 +522,30 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
         job_id = self._entid(job)
         self._validate_uuid(job_id)
         params: dict[str, Any] = {'interval': interval}
-        with self._stream_request('GET', self._logs_path(job_id, 'stream'), params=params) as resp:
-            if resp.status_code == 404:
-                raise ItemNotFoundError('deploy-model', {'job_id': job_id})
-            resp.raise_for_status()
-            sse_event_name: str | None = None
-            for line in resp.iter_lines():
-                if line.startswith('event:'):
-                    sse_event_name = line[len('event:'):].strip()
-                    continue
-                if not line.startswith('data:'):
-                    continue
-                payload = line[len('data:'):].strip()
-                if not payload:
-                    continue
-                event = self._parse_log_event(payload, sse_event_name)
-                if event.get('event') == _STREAM_END_EVENT:
-                    return
-                yield event
+        try:
+            with self._stream_request('GET', self._logs_path(job_id, 'stream'), params=params) as resp:
+                sse_event_name: str | None = None
+                for line in resp.iter_lines():
+                    if line.startswith('event:'):
+                        sse_event_name = line[len('event:'):].strip()
+                        continue
+                    if not line.startswith('data:'):
+                        continue
+                    payload = line[len('data:'):].strip()
+                    if not payload:
+                        continue
+                    event = self._parse_log_event(payload, sse_event_name)
+                    if event.get('event') == _STREAM_END_EVENT:
+                        return
+                    yield event
+        except (ItemNotFoundError, ValidationError) as e:
+            cause = e.__cause__
+            if isinstance(e, ItemNotFoundError) or (
+                isinstance(cause, httpx.HTTPStatusError)
+                and cause.response.status_code == 404
+            ):
+                raise ItemNotFoundError('deploy-model', {'job_id': job_id}) from e
+            raise
 
     def stream_logs(self,
                     job: str | DeployJob,

@@ -482,20 +482,25 @@ class SlicedVolumeDataset(DatamintBaseDataset):
         annotations = result['annotations']
         resource: SlicedVolumeResource = result['resource']
 
-        # Process segmentations
+        sliced_segs: dict[str, np.ndarray] = {}
+        seg_labels: dict[str, np.ndarray] = {}
         if self.return_segmentations:
             seg_anns = AnnotationProcessor.filter_annotations(
                 annotations, type='segmentation', scope='all'
             )
             sliced_segs, seg_labels, _ = self._load_sliced_segmentations(seg_anns, resource)
 
-            # Apply albumentations if present
-            if self.alb_transform:
-                aug_result = self.apply_alb_transform(img, {'masks': sliced_segs})
-                img = aug_result['image']
-                result['image'] = img
+        # Apply albumentations to the image regardless of whether masks are requested.
+        if self.alb_transform:
+            targets = {'masks': sliced_segs} if sliced_segs else {}
+            aug_result = self.apply_alb_transform(img, targets)
+            img = aug_result['image']
+            if sliced_segs:
                 sliced_segs = aug_result.get('masks', {})
+        result['image'] = img
 
+        # Process segmentations
+        if self.return_segmentations:
             segmentations_processed, seg_labels_out, agreement_weight = self._process_segmentations(
                 sliced_segs, seg_labels, output_shape=img.shape[1:])
             # remove temporary dummy dimension: (#instances, 1, DIM1, DIM2) -> (#instances, DIM1, DIM2)

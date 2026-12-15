@@ -316,9 +316,13 @@ from PIL import Image
 import mlflow
 from datamint import Api
 from datamint.dataset import build_dataset
+from datamint.mlflow import set_project
 
 PROJECT_NAME = "__PROJECT_NAME__"
 MODEL_NAME = PROJECT_NAME  # trainer registers the model under the project name by default
+
+# Configure Datamint MLflow tracking and scope registry calls to this project.
+set_project(PROJECT_NAME)
 
 api = Api()
 
@@ -682,7 +686,7 @@ from datamint.lightning.trainers import ImageClassificationTrainer
 PROJECT_NAME = "__PROJECT_NAME__"
 
 # Key parameters to customize:
-#   model_name  : any timm model (default 'resnet34') - e.g. 'efficientnet_b0', 'vit_small_patch16_224'
+#   architecture : any timm model (default 'resnet34') - e.g. 'efficientnet_b0', 'vit_small_patch16_224'
 #   pretrained  : use ImageNet weights (default True - strongly recommended)
 #   image_size  : resize all images to this resolution before training
 #   batch_size  : reduce if you run out of GPU memory
@@ -694,7 +698,7 @@ PROJECT_NAME = "__PROJECT_NAME__"
 #                             your project on app.datamint.io.
 trainer = ImageClassificationTrainer(
     project=PROJECT_NAME,
-    model_name="resnet34",
+    architecture="resnet34",
     pretrained=True,
     image_size=224,
     batch_size=16,
@@ -706,10 +710,10 @@ trainer = ImageClassificationTrainer(
 # -------------------------------------------------------------------------
 # Using a different model architecture
 #
-# ImageClassificationTrainer accepts any timm model - just change model_name:
-#   trainer = ImageClassificationTrainer(project=PROJECT_NAME, model_name="efficientnet_b3")
-#   trainer = ImageClassificationTrainer(project=PROJECT_NAME, model_name="vit_small_patch16_224")
-#   trainer = ImageClassificationTrainer(project=PROJECT_NAME, model_name="convnext_tiny")
+# ImageClassificationTrainer accepts any timm model - just change architecture:
+#   trainer = ImageClassificationTrainer(project=PROJECT_NAME, architecture="efficientnet_b3")
+#   trainer = ImageClassificationTrainer(project=PROJECT_NAME, architecture="vit_small_patch16_224")
+#   trainer = ImageClassificationTrainer(project=PROJECT_NAME, architecture="convnext_tiny")
 #
 # If you want full control over the model and transforms, subclass
 # ClassificationTrainer and implement _build_model, _train_transform, _eval_transform:
@@ -738,7 +742,7 @@ trainer = ImageClassificationTrainer(
 # -------------------------------------------------------------------------
 
 print(f"Project              : {PROJECT_NAME}")
-print(f"Model                : {trainer.model_name} (pretrained={trainer.pretrained})")
+print(f"Model                : {trainer.architecture} (pretrained={trainer.pretrained})")
 print(f"Image size           : {trainer.image_size}")
 print(f"Batch size           : {trainer.batch_size}")
 print(f"Max epochs           : {trainer.max_epochs}")
@@ -770,10 +774,14 @@ from PIL import Image
 import mlflow
 from datamint import Api
 from datamint.dataset import build_dataset
+from datamint.mlflow import set_project
 
 PROJECT_NAME = "__PROJECT_NAME__"
 MODEL_NAME = PROJECT_NAME  # trainer registers the model under the project name by default
 LABEL_NAME = "label"       # must match the identifier used in 01_upload_data.py
+
+# Configure Datamint MLflow tracking and scope registry calls to this project.
+set_project(PROJECT_NAME)
 
 api = Api()
 
@@ -1235,9 +1243,13 @@ from PIL import Image
 from datamint import Api
 from datamint.dataset import build_dataset
 from datamint.mlflow import flavors as datamint_flavor
+from datamint.mlflow import set_project
 
 PROJECT_NAME = "__PROJECT_NAME__"
 MODEL_NAME   = PROJECT_NAME  # trainer registers the model under the project name by default
+
+# Configure Datamint MLflow tracking and scope registry calls to this project.
+set_project(PROJECT_NAME)
 
 api = Api()
 

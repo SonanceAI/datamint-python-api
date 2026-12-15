@@ -28,6 +28,13 @@ class _BCEDiceLoss(nn.Module):
         target = target.float()
         bce = F.binary_cross_entropy_with_logits(pred, target, reduction=reduction)
         probs = torch.sigmoid(pred)
+        if reduction == 'none':
+            dims = (2, 3)
+            intersection = (probs * target).sum(dim=dims)
+            cardinality = probs.sum(dim=dims) + target.sum(dim=dims)
+            dice_per_class = (2.0 * intersection + 1e-6) / (cardinality + 1e-6)
+            dice_loss = (1.0 - dice_per_class).mean(dim=1)
+            return bce + dice_loss.view(-1, *([1] * (bce.dim() - 1)))
         dims = (0, 2, 3)
         intersection = (probs * target).sum(dim=dims)
         cardinality = probs.sum(dim=dims) + target.sum(dim=dims)

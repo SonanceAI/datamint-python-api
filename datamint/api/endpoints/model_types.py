@@ -27,6 +27,12 @@ class ModelVersion:
 
     _raw: MlflowModelVersion
     _api: 'ModelsApi'
+    _project_id: str | None = None
+
+    def _workspace_context(self):
+        if self._project_id is None:
+            return nullcontext()
+        return WorkspaceContext(f"proj-{self._project_id}")
 
     def _get_display_fields(self) -> list[tuple[str, str]]:
         """Collect non-empty fields for display purposes."""
@@ -90,7 +96,8 @@ class ModelVersion:
     def _flavor_data(self) -> dict:
         if self.source is None:
             return {}
-        model_info = mlflow.models.get_model_info(self.source)
+        with self._workspace_context():
+            model_info = mlflow.models.get_model_info(self.source)
         return model_info.flavors.get(FLAVOR_NAME, {})
 
     def get_supported_modes(self) -> list[str]:
@@ -120,7 +127,8 @@ class ModelVersion:
         """
         if self.run_id is None:
             return {}
-        return dict(mlflow.get_run(self.run_id).data.params)
+        with self._workspace_context():
+            return dict(mlflow.get_run(self.run_id).data.params)
 
     def get_metrics(self) -> dict[str, float]:
         """Training/test metrics logged for this version.
@@ -131,16 +139,19 @@ class ModelVersion:
         logged_model_id = self.tags.get(DATAMINT_LOGGED_MODEL_ID_TAG)
         if logged_model_id is None:
             return {}
-        logged_model = mlflow.get_logged_model(logged_model_id)
+        with self._workspace_context():
+            logged_model = mlflow.get_logged_model(logged_model_id)
         return {m.key: m.value for m in logged_model.metrics}
 
     def is_deployed(self) -> bool:
-        return self._api._deploy_api.image_exists(self.name)
+        kwargs = {'project': self._project_id} if self._project_id is not None else {}
+        return self._api._deploy_api.image_exists(self.name, **kwargs)
 
     def load_model(self, device: str | None = None) -> 'DatamintModel':
         """Load this model version via the ``datamint`` MLflow flavor."""
         from datamint.mlflow.flavors import load_model
-        return load_model(f"models:/{self.name}/{self.version}", device=device)
+        with self._workspace_context():
+            return load_model(f"models:/{self.name}/{self.version}", device=device)
 
 
 @dataclass
@@ -202,14 +213,14 @@ class Model:
     def get_versions(self) -> list[ModelVersion]:
         with self._workspace_context():
             raw_versions = self._api._mlflow_client.search_model_versions(f"name='{self.name}'")
-        return [ModelVersion(_raw=v, _api=self._api) for v in raw_versions]
+        return [ModelVersion(_raw=v, _api=self._api, _project_id=self._project_id) for v in raw_versions]
 
     def get_latest_version(self, alias: str | None = None) -> ModelVersion | None:
         """Most recently created version, or the version at *alias* if given."""
         if alias is not None:
             with self._workspace_context():
                 raw = self._api._mlflow_client.get_model_version_by_alias(self.name, alias)
-            return ModelVersion(_raw=raw, _api=self._api) if raw else None
+            return ModelVersion(_raw=raw, _api=self._api, _project_id=self._project_id) if raw else None
         versions = self.get_versions()
         if not versions:
             return None
@@ -224,7 +235,8 @@ class Model:
         return version.get_metrics() if version else {}
 
     def is_deployed(self, tag: str = DEFAULT_DEPLOY_MODEL_ALIAS) -> bool:
-        return self._api._deploy_api.image_exists(self.name, tag=tag)
+        kwargs = {'project': self._project_id} if self._project_id is not None else {}
+        return self._api._deploy_api.image_exists(self.name, tag=tag, **kwargs)
 
     def get_projects(self) -> list['Project']:
         """Projects this model is associated with."""

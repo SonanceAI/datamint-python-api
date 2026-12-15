@@ -805,7 +805,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                                                    ) -> None:
         fpaths = segfiles['files']
         names = segfiles.get('names', _infinite_gen(None))
-        if isinstance(names, dict):
+        if isinstance(names, (dict, str)):
             names = _infinite_gen(names)
         frame_indices = segfiles.get('frame_index', _infinite_gen(None))
         seg_entries = [
@@ -1017,14 +1017,13 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             return None
         if assembled:
             raise NotImplementedError("Segmentation files cannot be uploaded when assembling dicoms yet.")
-        if len(segmentation_files) != len(files_path):
-            raise ValueError("The number of segmentation files must match the number of resources.")
-        if isinstance(segmentation_files, list) and isinstance(segmentation_files[0], list):
-            raise ValueError("segmentation_files should not be a list of lists if files_path is not a list.")
         if isinstance(segmentation_files, dict):
             segmentation_files = [segmentation_files]
+        if len(segmentation_files) != len(files_path):
+            raise ValueError("The number of segmentation files must match the number of resources.")
         segmentation_files_norm: list[dict | None] = [
-            segfiles if (isinstance(segfiles, dict) or segfiles is None) else {'files': segfiles}
+            segfiles if (isinstance(segfiles, dict) or segfiles is None)
+            else {'files': [segfiles] if isinstance(segfiles, str) else list(segfiles)}
             for segfiles in segmentation_files
         ]
         for segfiles in segmentation_files_norm:
@@ -1763,8 +1762,8 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                 ]
                 return await asyncio.gather(*tasks)
 
-        if isinstance(save_path, str):
-            save_path = [os.path.join(save_path, self._entid(r)) for r in resources]
+        if isinstance(save_path, (str, Path)):
+            save_path = [os.path.join(os.fspath(save_path), self._entid(r)) for r in resources]
 
         if len(save_path) != len(resources):
             raise ValueError("The number of save paths must match the number of resources.")
@@ -2008,6 +2007,11 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                 except ItemNotFoundError as e:
                     e.set_params('resource', {'resource_id': self._entid(resource)})
                     raise
+                except ValidationError as e:
+                    if 'Resource must be in inbox status to be approved' in str(e):
+                        _LOGGER.warning(f"Resource {resource} is not in inbox status. Skipping publishing")
+                    else:
+                        raise
                 except httpx.HTTPError as e:
                     if BaseApi._has_status_code(e, 400) and 'Resource must be in inbox status to be approved' in e.response.text:
                         _LOGGER.warning(f"Resource {resource} is not in inbox status. Skipping publishing")
@@ -2059,18 +2063,18 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
 
         uniq_tags = set(tags)  # remove duplicates
 
-        if isinstance(resource, Sequence):
-            resource_ids = [self._entid(res) for res in resource]
-            response = self._make_request('PUT',
-                                          f'{self.endpoint_base}/tags',
-                                          json={'resource_ids': resource_ids,
-                                                'tags': list(uniq_tags)})
-        else:
+        if isinstance(resource, (str, Resource)) or not isinstance(resource, Sequence):
             resource_id = self._entid(resource)
             response = self._make_entity_request('PUT',
                                                  resource_id,
                                                  add_path='tags',
                                                  json={'tags': list(uniq_tags)})
+        else:
+            resource_ids = [self._entid(res) for res in resource]
+            response = self._make_request('PUT',
+                                          f'{self.endpoint_base}/tags',
+                                          json={'resource_ids': resource_ids,
+                                                'tags': list(uniq_tags)})
         return response
 
     # def get_projects(self, resource: Resource) -> Sequence[Project]:

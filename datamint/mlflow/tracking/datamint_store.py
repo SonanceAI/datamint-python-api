@@ -13,6 +13,7 @@ from typing_extensions import override
 from datamint.mlflow.store_utils import (
     _inject_project_id_into_body,
     add_active_project_id_if_absent,
+    is_datamint_store_uri,
 )
 from datamint.mlflow.tracking.offline_buffer import OfflineLogBuffer
 
@@ -46,17 +47,14 @@ class DatamintStore(RestStore):
     implementation for Datamint.
     """
 
-    def __init__(self, store_uri: str, artifact_uri=None, force_valid=True):
+    def __init__(self, store_uri: str, artifact_uri=None, force_valid=False):
         # Ensure MLflow environment is configured when store is initialized
         from mlflow.utils.credentials import get_default_host_creds
 
         from datamint.mlflow.env_utils import setup_mlflow_environment
         setup_mlflow_environment()
 
-        if store_uri.startswith('datamint://') or 'datamint.io' in store_uri or force_valid:
-            self.invalid = False
-        else:
-            self.invalid = True
+        self.invalid = not is_datamint_store_uri(store_uri, force_valid)
 
         store_uri = store_uri.split('datamint://', maxsplit=1)[-1]
         get_host_creds = partial(get_default_host_creds, store_uri)
@@ -168,29 +166,59 @@ class DatamintStore(RestStore):
         left off.
         """
         from mlflow.entities import Metric, Param, RunTag
+        from mlflow.utils.validation import (
+            MAX_ENTITIES_PER_BATCH,
+            MAX_METRICS_PER_BATCH,
+            MAX_PARAMS_TAGS_PER_BATCH,
+        )
 
         buffer = OfflineLogBuffer(run_id)
         entries = buffer.read_all()
         if not entries:
             return 0
 
+        batches: list[tuple[list, list, list]] = []
         metrics, params, tags = [], [], []
+
+        def _flush() -> None:
+            nonlocal metrics, params, tags
+            if metrics or params or tags:
+                batches.append((metrics, params, tags))
+                metrics, params, tags = [], [], []
+
+        def _current_size() -> int:
+            return len(metrics) + len(params) + len(tags)
+
         for entry in entries:
             kind, data = entry['kind'], entry['data']
             if kind == 'metric':
+                if (len(metrics) >= MAX_METRICS_PER_BATCH
+                        or _current_size() >= MAX_ENTITIES_PER_BATCH):
+                    _flush()
                 metrics.append(Metric(key=data['key'], value=data['value'],
                                        timestamp=data['timestamp'], step=data['step']))
             elif kind == 'param':
+                if (len(params) >= MAX_PARAMS_TAGS_PER_BATCH
+                        or _current_size() >= MAX_ENTITIES_PER_BATCH):
+                    _flush()
                 params.append(Param(key=data['key'], value=data['value']))
             elif kind == 'tag':
+                if (len(tags) >= MAX_PARAMS_TAGS_PER_BATCH
+                        or _current_size() >= MAX_ENTITIES_PER_BATCH):
+                    _flush()
                 tags.append(RunTag(key=data['key'], value=data['value']))
             else:
                 _LOGGER.warning("Unknown buffered entry kind '%s' for run '%s', skipping.",
                                  kind, run_id)
+        _flush()
 
-        # Bypass our own buffering override: if this raises, the connection is
-        # still down and the buffer must stay intact for a later retry.
-        RestStore.log_batch(self, run_id, metrics=metrics, params=params, tags=tags)
+        # Bypass our own buffering override: if any batch raises, the connection
+        # is still down and the buffer must stay intact for a later retry.
+        for batch_metrics, batch_params, batch_tags in batches:
+            RestStore.log_batch(self, run_id,
+                                metrics=batch_metrics,
+                                params=batch_params,
+                                tags=batch_tags)
 
         buffer.clear()
         self._warned_offline_runs.discard(run_id)

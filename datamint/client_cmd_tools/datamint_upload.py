@@ -503,6 +503,8 @@ def _find_segmentation_files(
         ret: list[dict | None] = [{'files': [segmentation_root_path]}]
         if classnames is not None:
             ret[0]['names'] = classnames  # type: ignore[index]
+        elif segnames:
+            ret[0]['names'] = segnames  # type: ignore[index]
         _LOGGER.debug(f"Returning segmentation files: {ret}")
         return ret
 

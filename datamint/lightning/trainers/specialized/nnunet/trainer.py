@@ -112,13 +112,16 @@ class NNUNetTrainer(BaseTrainer):
         return VolumeDataset(project=project, **kwargs)
 
     def _build_annotation_specs(self) -> list[AnnotationSpec]:
-        from datamint.dataset import VolumeDataset
-        ds = VolumeDataset(
-            project=self._user_project,
-            return_as_semantic_segmentation=True,
-            allow_external_annotations=True,
-            include_unannotated=False,
-        )
+        if self._user_dataset is not None:
+            ds = self.dataset
+        else:
+            from datamint.dataset import VolumeDataset
+            ds = VolumeDataset(
+                project=self._user_project,
+                return_as_semantic_segmentation=True,
+                allow_external_annotations=True,
+                include_unannotated=False,
+            )
         return build_segmentation_annotation_specs(ds, scope='volume')
 
     def _build_model(self, *args, **kwargs):

@@ -24,7 +24,7 @@ class BaseGeometryAnnotation(Annotation):
                 coord_system = geometry.get('coordinate_system', 'patient')
             else:
                 coord_system = getattr(geometry, 'coordinate_system', 'patient')
-            if 'frame_index' in kwargs and coord_system != 'patient':
+            if kwargs.get('frame_index') is not None and coord_system != 'patient':
                 inferred_scope = 'frame'
             kwargs['scope'] = inferred_scope
 

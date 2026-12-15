@@ -89,38 +89,37 @@ class SlicedVideoDataset(DatamintBaseDataset):
 
         instance.project = parent_dataset.project
 
-        # Copy configuration from parent
-        instance.return_metainfo = parent_dataset.return_metainfo
-        instance.return_segmentations = parent_dataset.return_segmentations
-        instance.return_as_semantic_segmentation = parent_dataset.return_as_semantic_segmentation
-        instance.semantic_seg_merge_strategy = parent_dataset.semantic_seg_merge_strategy
-        instance.label_weighting = parent_dataset.label_weighting
-        instance.include_unannotated = parent_dataset.include_unannotated
-
-        # Transforms
-        instance.alb_transform = parent_dataset.alb_transform
-
-        # Filtering (already applied on parent's annotations)
-        instance.include_annotators = parent_dataset.include_annotators
-        instance.exclude_annotators = parent_dataset.exclude_annotators
-        instance.include_segmentation_names = parent_dataset.include_segmentation_names
-        instance.exclude_segmentation_names = parent_dataset.exclude_segmentation_names
-        instance.include_image_label_names = parent_dataset.include_image_label_names
-        instance.exclude_image_label_names = parent_dataset.exclude_image_label_names
-        instance.include_frame_label_names = parent_dataset.include_frame_label_names
-        instance.exclude_frame_label_names = parent_dataset.exclude_frame_label_names
-
-        # Copy label sets and processor from parent
-        instance.annotation_processor = parent_dataset.annotation_processor
-        instance.frame_lsets = parent_dataset.frame_lsets
-        instance.frame_lcodes = parent_dataset.frame_lcodes
-        instance.image_lsets = parent_dataset.image_lsets
-        instance.image_lcodes = parent_dataset.image_lcodes
-        instance.seglabel_list = parent_dataset.seglabel_list
-        instance.seglabel2code = parent_dataset.seglabel2code
+        # Copy the complete configuration and label state from the parent,
+        # matching SlicedVolumeDataset.from_dataset(). Missing attributes would
+        # otherwise raise AttributeError on the first __getitem__/__setstate__.
+        _attributes_to_copy = [
+            'return_metainfo', 'return_segmentations', 'return_boxes',
+            'return_as_semantic_segmentation', 'semantic_seg_merge_strategy',
+            'label_weighting', 'include_unannotated', 'worklists',
+            'allow_external_annotations', 'trusted_annotation_sources',
+            'image_labels_merge_strategy', 'image_categories_merge_strategy',
+            'split_name', 'split_source', 'split_as_of_timestamp', 'alb_transform',
+            'include_annotators', 'exclude_annotators',
+            'include_segmentation_names', 'exclude_segmentation_names',
+            'include_image_label_names', 'exclude_image_label_names',
+            'include_frame_label_names', 'exclude_frame_label_names',
+            'annotation_processor',
+            'frame_lsets', 'frame_lcodes',
+            'image_lsets', 'image_lcodes',
+            'seglabel_list', 'seglabel2code',
+            '_server_url', '_api_key', '_auto_update',
+        ]
+        for attr in _attributes_to_copy:
+            if hasattr(parent_dataset, attr):
+                setattr(instance, attr, getattr(parent_dataset, attr))
 
         # Internal state
         instance._logged_uint16_conversion = False
+        # ``_api`` is a property backed by the name-mangled ``__api`` attribute.
+        # It must exist for ``__setstate__``/``_reinit_api`` to work on unpickled
+        # instances (e.g. Lightning DataLoader workers).
+        instance._DatamintBaseDataset__api = None
+        instance._is_prepared = True
 
         # --- Segmentation frame cache ---
         instance._seg_frame_cache = CacheManager(
@@ -353,7 +352,8 @@ class SlicedVideoDataset(DatamintBaseDataset):
 
         Returns dict with:
         - ``'image'``: np.ndarray or Tensor of shape ``(C, H, W)``.
-        - ``'segmentations'`` (if enabled): segmentation masks of shape ``(num_instances, H, W)`` or ``(num_labels+1, H, W)``.
+        - ``'masks'`` (if enabled): segmentation masks of shape ``(num_instances, H, W)`` or ``(num_labels+1, H, W)``.
+        - ``'mask_labels'`` (if enabled): list of label names for instance masks.
         - ``'image_labels'``: dict of annotator -> label tensor.
         - ``'image_categories'``: image-level categories, same format as in the parent dataset.
         - ``'frame_labels'``: frame-level labels covering this frame, same format as ``'image_labels'``.
@@ -371,20 +371,23 @@ class SlicedVideoDataset(DatamintBaseDataset):
         annotations = result['annotations']
         resource: SlicedVideoResource = result['resource']
 
-        # Process segmentations
+        frame_segs: dict[str, np.ndarray] = {}
+        seg_labels: dict[str, np.ndarray] = {}
         if self.return_segmentations:
             seg_anns = AnnotationProcessor.filter_annotations(
                 annotations, type='segmentation', scope='all'
             )
             frame_segs, seg_labels, _ = self._load_frame_segmentations(seg_anns, resource)
 
-            # Apply albumentations if present
-            if self.alb_transform:
-                aug_result = self.apply_alb_transform(img, frame_segs)
-                img = aug_result['image']
-                result['image'] = img
-                frame_segs = aug_result['segmentations']
+        # Apply albumentations to the image regardless of whether masks are requested.
+        if self.alb_transform:
+            aug_result = self.apply_alb_transform(img, frame_segs)
+            img = aug_result['image']
+            frame_segs = aug_result.get('segmentations', frame_segs)
+        result['image'] = img
 
+        # Process segmentations
+        if self.return_segmentations:
             segmentations_processed, seg_labels_out, agreement_weight = self._process_segmentations(
                 frame_segs, seg_labels, output_shape=img.shape[1:],
             )
@@ -398,9 +401,9 @@ class SlicedVideoDataset(DatamintBaseDataset):
                     if isinstance(segmentations_processed[author], (Tensor, np.ndarray)):
                         segmentations_processed[author] = segmentations_processed[author].squeeze(1)
 
-            result['segmentations'] = segmentations_processed
+            result['masks'] = segmentations_processed
             if seg_labels_out:
-                result['seg_labels'] = seg_labels_out
+                result['mask_labels'] = seg_labels_out
 
         # Process image-level labels
         result['image_labels'] = self._extract_image_labels(annotations)

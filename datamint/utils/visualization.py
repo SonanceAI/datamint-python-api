@@ -45,7 +45,9 @@ def show(imgs: Sequence[Tensor | np.ndarray] | Tensor | np.ndarray,
         for i, img in enumerate(imgs):
             img = img.float()
             img = img - img.min()
-            img = img / img.max()
+            max_val = img.max()
+            if max_val > 0:
+                img = img / max_val
             imgs[i] = img
 
     if ax is None:
@@ -151,13 +153,23 @@ def draw_masks(
     if image.min() < 0:
         image = image.float()
         image = image - image.min()
-        image = image / image.max()
+        max_val = image.max()
+        if max_val > 0:
+            image = image / max_val
 
     if masks.ndim == 2:
         masks = masks.unsqueeze(0)
 
     if colors is None:
         colors = generate_color_palette(len(masks))
+    elif isinstance(colors, str) or (
+        isinstance(colors, tuple) and len(colors) == 3 and all(isinstance(c, int) for c in colors)
+    ):
+        colors = [colors] * len(masks)
+    elif isinstance(colors, Sequence) and len(colors) != len(masks):
+        raise ValueError(
+            f"Number of colors ({len(colors)}) must match number of masks ({len(masks)})."
+        )
 
     for color, mask in zip(colors, masks):
         image = torchvision.utils.draw_segmentation_masks(image=image,
@@ -356,7 +368,7 @@ def plot_labels(resource: 'Resource',
         if std_axis != 0:
             return False
         if ann.frame_ranges:
-            return any(start <= k <= end for start, end in ann.frame_ranges)
+            return any(start <= k < end for start, end in ann.frame_ranges)
         return ann.frame_index == k
 
     if index is None:

@@ -243,7 +243,7 @@ class SegmentationModule(DatamintLightningModule):
                         extra = {}
                         if compute_uncertainty:
                             extra['uncertainty'] = segmentation_uncertainty(
-                                probs[0, i], torch.from_numpy(pred[i])
+                                probs[0, i], torch.from_numpy(pred[i]).to(probs.device)
                             )
                         anns.append(ImageSegmentation(
                             name=name, mask=mask,

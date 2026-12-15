@@ -26,7 +26,7 @@ class DatasetInfo(BaseEntity):
     created_by: str
     description: str
     customer_id: str
-    updated_at: str | None
+    updated_at: str | None = None
     total_resource: int
     resource_ids: list[str]
 

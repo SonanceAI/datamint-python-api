@@ -283,7 +283,10 @@ class Resource(BaseResource):
     def __new__(cls, *args, **kwargs):
         # In MLFlow, the model validation instantiates the class directly, so we need to route to LocalResource if local data is provided
         if cls is Resource and ('local_filepath' in kwargs or 'raw_data' in kwargs):
-            return object.__new__(LocalResource)
+            # LocalResource is a sibling of Resource (not a subclass), so merely
+            # returning an uninitialised instance would skip __init__. Construct
+            # and initialise it here instead.
+            return LocalResource(*args, **kwargs)
         if cls is Resource:
             specialized_cls = cls._infer_specialized_resource_class(**kwargs)
             if specialized_cls is not Resource:
@@ -461,6 +464,7 @@ class Resource(BaseResource):
                                                   file_path=save_path)
             except Exception as e:
                 logger.error(f"Failed to auto-convert resource {self.id}: {e}")
+                raise
 
         return img_data
 
@@ -676,7 +680,7 @@ class Resource(BaseResource):
     @property
     def _slice_cache_manager(self) -> CacheManager:
         """Cache manager for sliced volumes derived from this resource."""
-        if not hasattr(self, '__slice_cache_manager'):
+        if '_Resource__slice_cache_manager' not in self.__dict__:
             self.__slice_cache_manager = CacheManager(
                 'sliced_volumes',
                 enable_memory_cache=True,
@@ -687,7 +691,7 @@ class Resource(BaseResource):
     @property
     def _frame_cache_manager(self) -> CacheManager:
         """Cache manager for sliced video frames derived from this resource."""
-        if not hasattr(self, '__frame_cache_manager'):
+        if '_Resource__frame_cache_manager' not in self.__dict__:
             self.__frame_cache_manager = CacheManager(
                 'sliced_video_frames',
                 enable_memory_cache=True,
@@ -892,6 +896,7 @@ class LocalResource(BaseResource):
             mimetype, _ = guess_type(file_path)
             if mimetype is None or mimetype == DEFAULT_MIME_TYPE:
                 logger.warning(f"Could not determine mimetype for file: {file_path}")
+                mimetype = mimetype or DEFAULT_MIME_TYPE
             size = file_path.stat().st_size
             created_at = datetime.fromtimestamp(file_path.stat().st_ctime).isoformat()
 

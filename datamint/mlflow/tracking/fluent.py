@@ -42,7 +42,7 @@ def get_active_project_id() -> str | None:
     if project_name is not None:
         project = _find_project_by_name(project_name)
         if project is not None:
-            _ACTIVE_PROJECT_ID = project['id']
+            _ACTIVE_PROJECT_ID = project.id
             _ACTIVE_PROJECT_NAME = project_name
             return _ACTIVE_PROJECT_ID
 

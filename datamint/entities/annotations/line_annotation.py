@@ -18,6 +18,7 @@ class LineAnnotation(BaseGeometryAnnotation):
 
     def __init__(self, geometry: LineGeometry | dict[str, Any] | None = None, **kwargs: Any) -> None:
         kwargs.setdefault('annotation_type', 'line')
+        kwargs.setdefault('scope', 'frame' if kwargs.get('frame_index') is not None else 'image')
         super().__init__(geometry=geometry, **kwargs)
 
     @field_validator('geometry', mode='before')

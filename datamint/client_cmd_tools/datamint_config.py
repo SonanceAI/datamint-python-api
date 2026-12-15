@@ -810,7 +810,7 @@ More Documentation: https://sonanceai.github.io/datamint-python-api/command_line
         dest='install_completion',
         nargs='?',
         const='auto',
-        choices=['auto', 'bash', 'fish'],
+        choices=['auto', 'bash', 'fish', 'zsh'],
         metavar='SHELL',
         help='Set up shell tab-completion for the datamint CLI tools. '
              'Auto-detects your shell from $SHELL if SHELL is omitted.',

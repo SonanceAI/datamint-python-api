@@ -77,8 +77,11 @@ class CombinedLoss(torch.nn.Module):
 
     def __init__(self, *losses: torch.nn.Module | tuple[torch.nn.Module, float]):
         super().__init__()
+        if not losses:
+            raise ValueError("CombinedLoss requires at least one loss function.")
         parsed = [(loss[0], loss[1]) if isinstance(loss, tuple) else (loss, 1.0) for loss in losses]
-        self.losses, self.weights = zip(*parsed)
+        self.losses = torch.nn.ModuleList([loss for loss, _ in parsed])
+        self.weights = tuple(weight for _, weight in parsed)
 
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         total_loss = 0.0

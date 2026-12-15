@@ -55,6 +55,18 @@ class ModelsApi(BaseApi):
             self._projects_api = ProjectsApi(self.config, client=self.client)
         return self._projects_api
 
+    @staticmethod
+    def _workspace_project_id() -> str | None:
+        """Return the project id encoded in the active MLflow workspace, if any."""
+        from mlflow.utils.workspace_context import get_request_workspace
+
+        from datamint.mlflow.tracking.fluent import PROJECT_WORKSPACE_PREFIX
+
+        workspace = get_request_workspace()
+        if workspace and workspace.startswith(PROJECT_WORKSPACE_PREFIX):
+            return workspace.removeprefix(PROJECT_WORKSPACE_PREFIX)
+        return None
+
     def _resolve_project_id(self, project: 'str | Project') -> str:
         if not isinstance(project, str):
             return str(uuid.UUID(project.id))
@@ -124,7 +136,7 @@ class ModelsApi(BaseApi):
             if e.error_code == 'RESOURCE_DOES_NOT_EXIST':
                 return None
             raise
-        return Model(_raw=raw_model, _api=self)
+        return Model(_raw=raw_model, _api=self, _project_id=self._workspace_project_id())
 
     def get_deployed_model_info(self, project: 'str | Project', model_name: str) -> dict:
         """Get info about a model's deployed image for a specific project.
@@ -170,7 +182,7 @@ class ModelsApi(BaseApi):
             if exists_ok and e.error_code == 'RESOURCE_ALREADY_EXISTS':
                 return self.get_by_name(name)
             raise
-        return Model(_raw=raw_model, _api=self)
+        return Model(_raw=raw_model, _api=self, _project_id=self._workspace_project_id())
 
     def delete_model_version(self, name: str, version: str | int) -> None:
         """Delete a single model version.

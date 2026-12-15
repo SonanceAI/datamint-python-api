@@ -169,7 +169,8 @@ class YOLOImporter:
                     continue
                 referenced.add(image_path)
 
-                img_w, img_h = Image.open(image_path).size
+                with Image.open(image_path) as img:
+                    img_w, img_h = img.size
 
                 sample = YOLOSample(image_path=image_path, file_name=image_path.name, split=split)
                 with open(txt_path) as f:

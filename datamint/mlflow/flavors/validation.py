@@ -16,7 +16,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _TASK_ANNOTATION_TYPE: dict[str, str] = {
     'image_segmentation': 'segmentation',
-    'instance_segmentation': 'segmentation',
+    'instance_segmentation': 'square',
     'video_segmentation': 'segmentation',
     'volume_segmentation': 'segmentation',
     'image_classification': 'category',
@@ -175,7 +175,8 @@ def _check_inference(
     # task_type consistency
     task_type = getattr(model, 'task_type', None)
     if task_type is not None:
-        expected = _TASK_ANNOTATION_TYPE.get(str(task_type))
+        task_type_value = getattr(task_type, 'value', task_type)
+        expected = _TASK_ANNOTATION_TYPE.get(str(task_type_value))
         if expected is not None:
             wrong = {
                 str(getattr(ann, 'annotation_type', ''))
@@ -185,7 +186,7 @@ def _check_inference(
             }
             if wrong:
                 issues.append(ValidationIssue('task_type_consistency', False,
-                                              f'task_type {str(task_type)!r} expects {expected!r}, '
+                                              f'task_type {str(task_type_value)!r} expects {expected!r}, '
                                               f'got: {", ".join(sorted(wrong))}', 'error'))
             else:
                 issues.append(ValidationIssue('task_type_consistency', True,

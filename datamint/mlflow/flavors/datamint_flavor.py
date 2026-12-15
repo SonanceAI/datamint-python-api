@@ -531,23 +531,27 @@ def _load_pyfunc(path: str, model_config=None) -> pyfunc.PyFuncModel:
         dt_model = dt_model.another_model
         pf_model._model_impl.python_model = dt_model
 
-    # Restore task_type and annotation_specs from flavor metadata if not already set on the model
-    if not dt_model.task_type or not dt_model.annotation_specs:
-        try:
+    # Restore task_type and annotation_specs from flavor metadata if not already set on the model.
+    # Wrapped models are not guaranteed to be BaseDatamintModel instances, so
+    # attribute access must not raise AttributeError here.
+    try:
+        current_task_type = getattr(dt_model, 'task_type', None)
+        current_specs = getattr(dt_model, 'annotation_specs', None)
+        if not current_task_type or not current_specs:
             mlflow_model_meta = Model.load(path)
             flavor_data = mlflow_model_meta.flavors.get(FLAVOR_NAME, {})
-            if not dt_model.task_type:
+            if not current_task_type:
                 task_type_str = flavor_data.get('task_type')
                 if task_type_str:
                     try:
                         dt_model.task_type = TaskType(task_type_str)
                     except ValueError:
                         logger.warning(f"Unknown task_type in flavor metadata: {task_type_str}")
-            if not dt_model.annotation_specs:
+            if not current_specs:
                 raw_specs = flavor_data.get('annotation_specs')
                 if raw_specs:
                     dt_model.annotation_specs = [AnnotationSpec.create(**s) for s in raw_specs]
-        except Exception as e:
-            logger.debug(f"Could not restore metadata from flavor: {e}")
+    except Exception as e:
+        logger.debug(f"Could not restore metadata from flavor: {e}")
 
     return pf_model

@@ -6,6 +6,8 @@ import pydicom
 from nibabel.nifti1 import Nifti1Image
 from pydantic import field_validator
 
+from medimgkit import ViewPlane
+
 from .base_geometry import BaseGeometryAnnotation
 from .geometry import BoxGeometry, CoordinateSystem
 
@@ -33,6 +35,7 @@ class BoxAnnotation(BaseGeometryAnnotation):
         *,
         identifier: str,
         frame_index: int | None = None,
+        slice_plane: ViewPlane | None = None,
         metadata: pydicom.Dataset | Nifti1Image | None = None,
         coords_system: CoordinateSystem = 'pixel',
         **kwargs: Any,
@@ -42,6 +45,7 @@ class BoxAnnotation(BaseGeometryAnnotation):
             point2,
             coords_system=coords_system,
             frame_index=frame_index,
+            slice_plane=slice_plane,
             metadata=metadata,
         )
         return cls(identifier=identifier, frame_index=frame_index, geometry=geometry, **kwargs)

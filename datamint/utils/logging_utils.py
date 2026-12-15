@@ -37,6 +37,7 @@ class ConditionalRichHandler(RichHandler):
                traceback: Traceback | None,
                message_renderable: ConsoleRenderable) -> ConsoleRenderable:
         # if level is WARNING or higher, add the level column
+        ret: ConsoleRenderable = message_renderable
         try:
             self._log_render.show_level = record.levelno >= logging.WARNING
             ret = super().render(record=record, traceback=traceback, message_renderable=message_renderable)

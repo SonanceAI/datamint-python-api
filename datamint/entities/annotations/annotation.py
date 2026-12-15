@@ -214,7 +214,7 @@ class Annotation(AnnotationBase):
 
     @property
     def _cache(self) -> CacheManager[bytes]:
-        if not hasattr(self, '__cache'):
+        if '_Annotation__cache' not in self.__dict__:
             self.__cache = CacheManager[bytes]('annotations')
         return self.__cache
 

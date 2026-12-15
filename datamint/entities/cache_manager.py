@@ -510,7 +510,7 @@ class CacheManager(Generic[T]):
         metadata_path = self._get_metadata_path(entity_id)
         if not metadata_path.exists():
             return
-        raise NotImplementedError
+        filedata = ''
         try:
             try:
                 with open(metadata_path, 'r') as f:
@@ -557,14 +557,20 @@ class CacheManager(Generic[T]):
             'entity_type': self.entity_type,
             'cache_root': str(self.cache_root),
             'enable_memory_cache': self._memory_cache is not None,
-            'memory_cache_maxsize': self._memory_cache.maxsize if self._memory_cache else 1
+            'memory_cache_maxsize': (
+                self._memory_cache.maxsize if self._memory_cache is not None else 1
+            ),
         }
         return state
 
     def __setstate__(self, state: dict) -> None:
-        self.__init__(
-            entity_type=state['entity_type'],
-            cache_root=state['cache_root'],
-            enable_memory_cache=state['enable_memory_cache'],
-            memory_cache_maxsize=state['memory_cache_maxsize']
-        )
+        # ``__getstate__`` stores the already-resolved ``cache_root``
+        # (base_dir / entity_type); calling ``__init__`` here would append
+        # ``entity_type`` a second time and silently break cache lookup in
+        # unpickled DataLoader workers.
+        self.entity_type = state['entity_type']
+        self.cache_root = Path(state['cache_root'])
+        if state.get('enable_memory_cache'):
+            self._memory_cache = LRUCache(maxsize=state.get('memory_cache_maxsize', 1))
+        else:
+            self._memory_cache = None

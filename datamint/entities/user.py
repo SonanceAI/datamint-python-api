@@ -13,8 +13,8 @@ class User(BaseEntity):
         created_at: ISO 8601 timestamp of creation.
     """
     email: str
-    firstname: str | None
-    lastname: str | None
+    firstname: str | None = None
+    lastname: str | None = None
     roles: list[str]
     customer_id: str
     created_at: str

@@ -260,8 +260,10 @@ class PredictionRouter:
         if mode in self._registry:
             return self._registry[mode]
         if PredictionMode.DEFAULT in self._registry:
-            _LOGGER.info("Mode '%s' not implemented, falling back to default", mode.value)
-            return self._registry[PredictionMode.DEFAULT]
+            handler, spec = self._registry[PredictionMode.DEFAULT]
+            if spec.fallback_to_default:
+                _LOGGER.info("Mode '%s' not implemented, falling back to default", mode.value)
+                return handler, spec
 
         available = self.supported_modes()
         raise NotImplementedError(

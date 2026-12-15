@@ -8,16 +8,30 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def resolve_project_id(project_id: str | None) -> str:
-    """
-    Resolve the project ID from the provided value or active context.
+    """Resolve the project ID from the provided value or active context.
 
-    Raises MlflowException if no active project is found.
+    An explicit ``project_id`` always wins. Otherwise, the MLflow request
+    workspace (``proj-<uuid>``) is preferred over the ambient active project,
+    because scoped operations such as ``ModelsApi(project=...)`` set a
+    ``WorkspaceContext`` without changing the process-wide active project.
+
+    Raises:
+        MlflowException: If no project scope can be resolved.
     """
-    from datamint.mlflow.tracking.fluent import get_active_project_id
+    from mlflow.utils.workspace_context import get_request_workspace
+
+    from datamint.mlflow.tracking.fluent import (
+        PROJECT_WORKSPACE_PREFIX,
+        get_active_project_id,
+    )
 
     if project_id is None:
-        project_id = get_active_project_id()
-        if project_id is None:
+        workspace = get_request_workspace()
+        if workspace and workspace.startswith(PROJECT_WORKSPACE_PREFIX):
+            project_id = workspace.removeprefix(PROJECT_WORKSPACE_PREFIX)
+        else:
+            project_id = get_active_project_id()
+        if not project_id:
             msg = ("No project_id provided and no active project found. "
                    "Please set the active project using `datamint.mlflow.set_project()` and "
                    "ensure it is called before `mlflow.set_experiment()` and `mlflow.start_run()`.")
@@ -28,6 +42,31 @@ def resolve_project_id(project_id: str | None) -> str:
                 error_code=INVALID_PARAMETER_VALUE,
             )
     return project_id
+
+
+def is_datamint_store_uri(store_uri: str, force_valid: bool = False) -> bool:
+    """Return whether *store_uri* points at a Datamint MLflow backend.
+
+    A plugin registered for the ``http``/``https`` schemes must not hijack an
+    arbitrary upstream MLflow server. Detection is explicit: the dedicated
+    ``datamint://`` scheme, Datamint production hosts, the MLflow URI derived
+    from the configured Datamint API URL, or an explicit *force_valid*.
+    """
+    if force_valid:
+        return True
+    if store_uri.startswith('datamint://') or 'datamint.io' in store_uri:
+        return True
+
+    try:
+        from datamint.mlflow.env_utils import _get_mlflowdatamint_uri
+
+        configured_uri = _get_mlflowdatamint_uri()
+    except Exception:
+        configured_uri = None
+
+    if configured_uri:
+        return store_uri.rstrip('/') == configured_uri.rstrip('/')
+    return False
 
 
 def _inject_project_id_into_body(req_body: str, project_id: str) -> str:

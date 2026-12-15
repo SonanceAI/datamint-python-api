@@ -64,13 +64,17 @@ def log_model_metadata(metadata: dict,
     if mlflow_model is not None and logger is not None:
         raise ValueError("Only one of mlflow_model or logger can be provided.")
 
-    if logger is not None and isinstance(logger, L.Trainer):
-        logger = _get_MLFlowLogger(logger)
-        if logger is None:
-            raise ValueError("MLFlowLogger not found in the Trainer's loggers.")
+    if logger is not None and isinstance(logger, MLFlowLogger):
         run_id = logger.run_id
         artifact_path = model_path
         mlfclient = logger.experiment
+    elif logger is not None and isinstance(logger, L.Trainer):
+        resolved_logger = _get_MLFlowLogger(logger)
+        if resolved_logger is None:
+            raise ValueError("MLFlowLogger not found in the Trainer's loggers.")
+        run_id = resolved_logger.run_id
+        artifact_path = model_path
+        mlfclient = resolved_logger.experiment
     elif mlflow_model is not None:
         run_id = mlflow_model.run_id
         artifact_path = mlflow_model.artifact_path

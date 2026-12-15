@@ -70,6 +70,18 @@ class SemanticSegmentation3DTrainer(SegmentationTrainer):
 
     # ── Template hooks ──────────────────────────────────────────
 
+    def _build_model(self, loss_fn, metrics):
+        from datamint.lightning.trainers.lightning_modules import UNetPPModule
+        return UNetPPModule(
+            encoder_name=self.encoder_name,
+            in_channels=self.in_channels,
+            num_classes=len(self.dataset.seglabel_list),
+            loss_fn=loss_fn,
+            metrics_factories=metrics,
+            class_names=list(self.dataset.seglabel_list),
+            image_size=self.image_size,
+        )
+
     def _build_dataset(self, project: str | Project, **kwargs: Any):
         default_params = {
             'return_as_semantic_segmentation': True,

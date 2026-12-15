@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import Sequence
 from datetime import date
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -477,17 +478,23 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
         resource_id_str = self._entid(resource)
 
         if images is not None:
-            files = {}
+            # httpx accepts a list of repeated multipart tuples; a dict can only
+            # hold one value per field name and would drop all but the last image.
+            files: list[tuple[str, tuple[str, Any]]] = []
             opened_files: list = []
             try:
                 for i, img in enumerate(images):
                     if hasattr(img, 'read'):
-                        filename = getattr(img, 'name', f'image_{i}')
-                        files['images'] = (filename, img)
+                        raw_name = getattr(img, 'name', f'image_{i}')
+                        try:
+                            filename = os.path.basename(os.fspath(raw_name))
+                        except TypeError:
+                            filename = str(raw_name)
+                        files.append(('images', (filename, img)))
                     else:
                         f = open(img, 'rb')
                         opened_files.append(f)
-                        files['images'] = (img, f)
+                        files.append(('images', (os.path.basename(os.fspath(img)), f)))
                 return self._make_entity_request('POST', worklist_id,
                                                  f'resources/{resource_id_str}/segmentations',
                                                  files=files, data={'payload': payload}).json()
@@ -789,6 +796,10 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
         if hasattr(file, 'read'):
             file_data = file.read()
             filename = getattr(file, 'name', 'segmentation.yaml')
+        elif isinstance(file, (str, os.PathLike)):
+            with open(file, 'rb') as fh:
+                file_data = fh.read()
+            filename = os.path.basename(os.fspath(file))
         else:
             file_data = file
             filename = getattr(file, 'name', 'segmentation.yaml')

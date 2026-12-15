@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iter
 from dataclasses import dataclass
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 import httpx
@@ -76,6 +77,42 @@ class ApiConfig:
         return 'https://app.datamint.io'
 
 
+def _base_url_with_port(config: ApiConfig) -> str:
+    """Return ``config.server_url`` with ``config.port`` applied safely.
+
+    Handles IPv6 literals (``http://[::1]``), URLs with an existing port, and
+    URLs with userinfo without blindly splitting on ``:``.
+    """
+    base_url = config.server_url.rstrip('/').strip()
+    if config.port is None:
+        return base_url
+
+    parsed = urlsplit(base_url)
+    if not parsed.scheme or parsed.hostname is None:
+        # Preserve legacy behaviour for non-standard/non-URL server values.
+        if ':' in base_url.split('//')[-1]:
+            parts = base_url.rsplit(':', 1)
+            if parts[1].isdigit():
+                return f"{parts[0]}:{config.port}"
+            logger.warning(f"Invalid port detected in server_url: {config.server_url}")
+            return base_url
+        return f"{base_url}:{config.port}"
+
+    host = parsed.hostname
+    if ':' in host:
+        host = f'[{host}]'
+
+    userinfo = ''
+    if parsed.username is not None:
+        userinfo = parsed.username
+        if parsed.password is not None:
+            userinfo += f':{parsed.password}'
+        userinfo += '@'
+
+    netloc = f'{userinfo}{host}:{config.port}'
+    return urlunsplit((parsed.scheme, netloc, parsed.path.rstrip('/'), '', ''))
+
+
 class BaseApi:
     """Base class for all API endpoint handlers."""
 
@@ -109,18 +146,7 @@ class BaseApi:
         headers = {"apikey": config.api_key, 'Authorization': f"Bearer {config.api_key}"} if config.api_key else None
 
         # Add port to base_url if specified
-        base_url = config.server_url.rstrip('/').strip()
-        if config.port is not None:
-            # if the port is already in the URL, replace it
-            if ':' in base_url.split('//')[-1]:
-                parts = base_url.rsplit(':', 1)
-                # confirm parts[1] is numeric
-                if parts[1].isdigit():
-                    base_url = f"{parts[0]}:{config.port}"
-                else:
-                    logger.warning(f"Invalid port detected in server_url: {config.server_url}")
-            else:
-                base_url = f"{base_url}:{config.port}"
+        base_url = _base_url_with_port(config)
 
         return httpx.Client(
             base_url=base_url,
@@ -280,19 +306,24 @@ class BaseApi:
         except Exception:
             pass  # Ignore errors during cleanup
 
+    @contextlib.contextmanager
     def _stream_request(self, method: str, endpoint: str, **kwargs):
         """Make streaming HTTP request with error handling.
+
+        The response status is validated before control is handed to the
+        caller, so error bodies are never written to disk as downloaded files
+        and failed SSE streams do not look like completed empty streams.
 
         Args:
             method: HTTP method (GET, POST, PUT, DELETE)
             endpoint: API endpoint path
             **kwargs: Additional arguments for the request
 
-        Returns:
+        Yields:
             HTTP response object configured for streaming
 
         Raises:
-            httpx.HTTPStatusError: If the request fails
+            httpx.HTTPError: If the request fails
 
         Example:
             with api._stream_request('GET', '/large-file') as response:
@@ -303,7 +334,9 @@ class BaseApi:
         url = endpoint.lstrip('/')  # Remove leading slash for httpx
 
         try:
-            return self.client.stream(method, url, **kwargs)
+            with self.client.stream(method, url, **kwargs) as response:
+                self._check_errors_response_httpx(response, url=url)
+                yield response
         except httpx.RequestError as e:
             logger.error(f"Request error for streaming {method} {endpoint}: {e}")
             raise
@@ -460,11 +493,23 @@ class BaseApi:
                 self._raise_ssl_error(e)
             raise NetworkError(str(e)) from e
         except httpx.HTTPError as e:
+            raw_text = ''
+            response_json = None
             try:
-                response_json = response.json()
+                # Streaming responses have not been consumed yet; accessing
+                # ``.text``/``.json()`` directly raises ``ResponseNotRead``.
+                # Error bodies are small, so read them to keep the message.
+                response.read()
+                raw_text = response.text
             except Exception:
                 pass
-            error_msg = f"{getattr(e, 'message', str(e))} | {getattr(response, 'text', '')}"
+            try:
+                if raw_text:
+                    response_json = json.loads(raw_text)
+            except Exception:
+                pass
+
+            error_msg = f"{getattr(e, 'message', str(e))} | {raw_text}"
             if response_json:
                 error_msg = f"{error_msg} | {response_json}"
 
@@ -491,8 +536,16 @@ class BaseApi:
         response_json = None
         try:
             if not response.ok:
+                raw_text = None
                 try:
-                    response_json = await response.json()
+                    raw_text = await response.text()
+                except Exception as e2:
+                    logger.debug("Failed to read error response body: %s", e2)
+                try:
+                    if raw_text:
+                        response_json = json.loads(raw_text)
+                    else:
+                        response_json = await response.json()
                 except Exception as e2:
                     logger.debug("Failed to parse JSON from error response: %s", e2)
                 response.raise_for_status()
@@ -506,6 +559,8 @@ class BaseApi:
 
             if response_json:
                 error_msg = f"{error_msg} | {response_json}"
+            elif raw_text:
+                error_msg = f"{error_msg} | {raw_text}"
             logger.error(f"HTTP error {status_code} for {url}: {error_msg}")
             if status_code == 401:
                 raise AuthenticationError(error_msg) from e
@@ -586,7 +641,7 @@ class BaseApi:
                 yield resp
             return
 
-        url = f"{self.config.server_url.rstrip('/')}/{endpoint.lstrip('/')}"
+        url = f"{_base_url_with_port(self.config)}/{endpoint.lstrip('/')}"
 
         headers = kwargs.pop('headers', {})
         if self.config.api_key:
@@ -610,7 +665,7 @@ class BaseApi:
         body_data = kwargs.get('data')
         retryable = data_factory is not None or body_data is None or isinstance(body_data, (dict, str, bytes))
         max_retries = max(0, int(self.config.max_retries))
-        max_attempts = (max(1, max_retries) + 1) if retryable else 1
+        max_attempts = (max_retries + 1) if retryable else 1
         sem_ctx = self.semaphore if use_semaphore else contextlib.nullcontext()
         async with sem_ctx:
             try:
@@ -861,16 +916,8 @@ class BaseApi:
             if mimetype is None:
                 raise ValueError("Could not determine mimetype from content.")
         content_io = BytesIO(bytes_array)
-        if mimetype.endswith('/dicom'):
+        if mimetype.endswith('/dicom') or mimetype == 'application/x-dicom':
             return pydicom.dcmread(content_io)
-        elif mimetype.startswith('image/'):
-            return Image.open(content_io)
-        elif mimetype.startswith('video/'):
-            return BaseApi._open_video_container(bytes_array)
-        elif mimetype == 'application/json':
-            return json.loads(bytes_array)
-        elif mimetype == 'application/octet-stream':
-            return bytes_array
         elif mimetype.endswith('nifti'):
             try:
                 ndata = nib.Nifti1Image.from_stream(content_io)
@@ -882,6 +929,14 @@ class BaseApi:
                     ndata.get_fdata()  # force loading before IO is closed
                     return ndata
                 raise
+        elif mimetype.startswith('image/'):
+            return Image.open(content_io)
+        elif mimetype.startswith('video/'):
+            return BaseApi._open_video_container(bytes_array)
+        elif mimetype == 'application/json':
+            return json.loads(bytes_array)
+        elif mimetype == 'application/octet-stream':
+            return bytes_array
         elif mimetype in GZIP_MIME_TYPES:
             # let's hope it's a .nii.gz
             with gzip.open(content_io, 'rb') as f:

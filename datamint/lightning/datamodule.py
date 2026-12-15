@@ -143,8 +143,10 @@ class DatamintDataModule(L.LightningDataModule):
         self._val_dataset: DatamintBaseDataset | None = None
         self._test_dataset: DatamintBaseDataset | None = None
 
-        # Cache the split result so setup() is idempotent
+        # Cache the split result so setup() is idempotent and repeated
+        # ``has_val_split`` checks do not re-run random splits.
         self._splits_resolved = False
+        self._resolved_split_parts: dict[str, DatamintBaseDataset | None] | None = None
 
     # ------------------------------------------------------------------
     # LightningDataModule lifecycle
@@ -160,16 +162,24 @@ class DatamintDataModule(L.LightningDataModule):
         This is called by setup() if splitting is required.  The resolved splits
         are cached in instance attributes for use by the dataloader methods.
         """
-        if not self._split and self._split_cfg is None and self._split_as_of_timestamp is None:
-            # No splitting requested; use full dataset for every stage.
-            return {"train": self.dataset, "val": None, "test": self.dataset}
+        if self._resolved_split_parts is not None:
+            return self._resolved_split_parts
 
-        parts = self.dataset.split(
-            seed=self._split_seed,
-            use_project_splits=self._use_project_splits,
-            as_of_timestamp=self._split_as_of_timestamp,
-            **(self._split_cfg or {}),
-        )
+        if not self._split and self._split_cfg is None and self._split_as_of_timestamp is None:
+            # No splitting requested. Keep train pointing at the full dataset,
+            # but do not alias it as test: that would both clobber the training
+            # transform with the eval transform and leak training data as test.
+            parts: dict[str, DatamintBaseDataset | None] = {
+                "train": self.dataset, "val": None, "test": None,
+            }
+        else:
+            parts = self.dataset.split(
+                seed=self._split_seed,
+                use_project_splits=self._use_project_splits,
+                as_of_timestamp=self._split_as_of_timestamp,
+                **(self._split_cfg or {}),
+            )
+        self._resolved_split_parts = parts
         return parts
 
     def setup(self, stage: str | None = None) -> None:
@@ -191,9 +201,10 @@ class DatamintDataModule(L.LightningDataModule):
             self._train_dataset.set_transform(self._train_transform)
         if self._eval_transform is not None:
             for ds in (self._val_dataset, self._test_dataset):
-                if ds is not None:
+                if ds is not None and ds is not self._train_dataset:
                     ds.set_transform(self._eval_transform)
 
+        self._update_resolved_split_hparams()
         self._splits_resolved = True
 
     def _update_resolved_split_hparams(self) -> None:

@@ -78,10 +78,21 @@ def setup_mlflow_environment(overwrite: bool = False,
         _LOGGER.warning("Datamint configuration incomplete, cannot auto-configure MLflow")
         return False
 
+    # Capture an explicitly configured tracking URI before setting env vars so
+    # ``overwrite=False`` does not clobber it.
+    explicit_tracking_uri: str | None = None
+    if not overwrite:
+        import mlflow.tracking._tracking_service.utils as _mlflow_tracking_utils
+
+        if _mlflow_tracking_utils.is_tracking_uri_set():
+            explicit_tracking_uri = _mlflow_tracking_utils.get_tracking_uri()
+
     if overwrite or not os.getenv('MLFLOW_TRACKING_TOKEN'):
         os.environ['MLFLOW_TRACKING_TOKEN'] = api_key
-    if overwrite or not os.getenv('MLFLOW_TRACKING_URI'):
+    if overwrite:
         os.environ['MLFLOW_TRACKING_URI'] = mlflow_uri
+    elif not os.getenv('MLFLOW_TRACKING_URI'):
+        os.environ['MLFLOW_TRACKING_URI'] = explicit_tracking_uri or mlflow_uri
 
     # MLflow's own request layer retries transient failures internally (default:
     # 120s timeout per attempt, 7 retries, exponential backoff)
@@ -94,10 +105,11 @@ def setup_mlflow_environment(overwrite: bool = False,
 
     _LOGGER.debug(f'Final MLflow environment variables: MLFLOW_TRACKING_URI={os.getenv("MLFLOW_TRACKING_URI")}, MLFLOW_TRACKING_TOKEN={"***" if os.getenv("MLFLOW_TRACKING_TOKEN") is not None else None}')
 
-    if set_mlflow:
+    effective_uri = mlflow_uri if overwrite else (explicit_tracking_uri or os.getenv('MLFLOW_TRACKING_URI') or mlflow_uri)
+    if set_mlflow and (overwrite or explicit_tracking_uri is None):
         import mlflow
-        _LOGGER.debug(f"Setting MLflow tracking URI to: {mlflow_uri}")
-        mlflow.set_tracking_uri(mlflow_uri)
+        _LOGGER.debug(f"Setting MLflow tracking URI to: {effective_uri}")
+        mlflow.set_tracking_uri(effective_uri)
 
     if 'lightning.pytorch.loggers' in sys.modules:
         # import lightning.pytorch.loggers
@@ -110,10 +122,10 @@ def setup_mlflow_environment(overwrite: bool = False,
         # 2. Update the default value for 'tracking_uri'
         # Based on the signature, 'tracking_uri' is the 3rd argument with a default (index 2)
         # Signature: (experiment_name, run_name, tracking_uri, ...)
-        current_defaults[2] = mlflow_uri
-
-        # 3. Apply the modified defaults back to the class
-        MLFlowLogger.__init__.__defaults__ = tuple(current_defaults)
+        if current_defaults[2] != effective_uri:
+            current_defaults[2] = effective_uri
+            # 3. Apply the modified defaults back to the class
+            MLFlowLogger.__init__.__defaults__ = tuple(current_defaults)
 
 
     return True
