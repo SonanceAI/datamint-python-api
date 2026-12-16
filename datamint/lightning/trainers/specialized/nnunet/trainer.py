@@ -463,7 +463,8 @@ class NNUNetTrainer(BaseTrainer):
         6. Start an MLflow run.
         7. Instantiate ``_DatamintNNUNetTrainer`` and call ``run_training()``.
         8. Run inference on the test split (``_run_prediction``).
-        9. Import predictions as Datamint annotations (``_import_predictions``).
+        9. Log the deploy adapter and register the model.
+        10. Import predictions as Datamint annotations (``_import_predictions``).
 
         Returns:
             ``{'bridge': bridge}`` — the trained bridge instance.
@@ -517,10 +518,14 @@ class NNUNetTrainer(BaseTrainer):
             rprint(f"[bold]→[/bold] Starting nnUNet training (epochs={self.max_epochs}, fold={self.fold}, configuration='{self.configuration}')…")
             bridge.run_training()
             pred_dir = self._run_prediction(dataset_id, bridge, device)
-            self._import_predictions(dataset_id, pred_dir)
             self._build_deploy_adapter(dataset_id, bridge)
             mlflow.register_model(f"runs:/{run_id}/nnunet_model", model_name)
             rprint(f"[green]✓[/green] Model registered as '[bold]{model_name}[/bold]' in MLflow registry.")
+            # predictions reference the registered model, so they are uploaded only after registration
+            try:
+                self._import_predictions(dataset_id, pred_dir)
+            except Exception as e:
+                _LOGGER.warning("Failed to upload test predictions: %s", e)
 
             self._sync_offline_logs(run_id)
 
