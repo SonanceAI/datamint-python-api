@@ -201,7 +201,10 @@ class DatamintModelRegistryStore(RestStore):
 
         from mlflow.store.entities.paged_list import PagedList
 
-        resolved_project_id = resolve_project_id(project_id)
+        # project_id is intentionally optional here: when no project, workspace,
+        # or active project is set, omitting project_id lets the server return
+        # registered models across all of the user's projects (e.g. api.models.get_all()).
+        resolved_project_id = resolve_project_id(project_id, required=False)
         req_body = message_to_json(
             SearchRegisteredModels(
                 filter=filter_string,
@@ -210,7 +213,8 @@ class DatamintModelRegistryStore(RestStore):
                 page_token=page_token,
             )
         )
-        req_body = _inject_project_id_into_body(req_body, resolved_project_id)
+        if resolved_project_id is not None:
+            req_body = _inject_project_id_into_body(req_body, resolved_project_id)
         response_proto = self._call_endpoint(SearchRegisteredModels, req_body)
         registered_models = [
             RegisteredModel.from_proto(registered_model)

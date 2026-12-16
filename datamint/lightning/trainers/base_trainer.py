@@ -239,6 +239,9 @@ class BaseTrainer(ABC):
     ) -> L.Trainer:
         
         """Build the configured Lightning trainer instance for this wrapper."""
+        # Resolve the (cached) dataset splits once before building callbacks
+        # and the logger, which need the actual validation/test splits.
+        self.datamodule.setup()
         callbacks = (self._build_default_callbacks(register_model=register_model, run_id=run_id)
                      + list(self._build_callbacks()))
         logger = self._build_logger(run_id=run_id)
@@ -637,7 +640,11 @@ class BaseTrainer(ABC):
 
         self._with_project()
 
-        mlflow_logger = MLFlowLogger(experiment_name=self.experiment_name, run_id=run_id)
+        mlflow_logger = MLFlowLogger(
+            experiment_name=self.experiment_name,
+            run_id=run_id,
+            tracking_uri=mlflow.get_tracking_uri(),
+        )
         # Injecting dataset for _BaseMLFlowModelCheckpoint:_log_test_metrics_to_model
         dataset = self.datamodule.get_mlflow_dataset_split('test')
         if dataset is None:

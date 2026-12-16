@@ -108,7 +108,7 @@ The script:
 
 ```bash
 # Install docs dependencies
-poetry install --with docs
+poetry install -E docs
 
 # Without poetry
 cd docs && pip install -r requirements.txt

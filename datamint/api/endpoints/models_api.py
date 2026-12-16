@@ -89,7 +89,8 @@ class ModelsApi(BaseApi):
             max_results: Maximum number of models to return. If ``None``, all
                 registered models are returned (paginating through the registry).
             project: Optional project (UUID, name, or :class:`~datamint.entities.project.Project`)
-                to scope the query to that project's MLflow workspace.
+                to scope the query to that project's MLflow workspace. When ``None``
+                (and no active project/workspace is set), returns models across all projects.
         """
         project_id = self._resolve_project_id(project) if project is not None else None
         if project_id is not None:

@@ -97,7 +97,7 @@ def cleanup_modules():
 @pytest.mark.parametrize("import_order", list(permutations(range(3))))
 def test_mlflow_uri_patching_all_import_orders(import_order, mock_datamint_config):
     """
-    Test that MLFlowLogger gets the patched URI regardless of import order.
+    Test that the configured MLflow URI is available regardless of import order.
     
     This tests all 6 permutations of importing:
     - from datamint.mlflow.lightning.callbacks import MLFlowModelCheckpoint
@@ -118,10 +118,15 @@ def test_mlflow_uri_patching_all_import_orders(import_order, mock_datamint_confi
     
     # Get MLFlowLogger from namespace (it should have been imported)
     MLFlowLogger = namespace.get('MLFlowLogger')
-    # Create an MLFlowLogger instance
-    mllogger = MLFlowLogger(experiment_name="expname", run_name="runname")
+    # Lightning captures the MLFlowLogger tracking_uri default at import time,
+    # so callers (e.g. BaseTrainer) pass the configured URI explicitly.
+    mllogger = MLFlowLogger(
+        experiment_name="expname",
+        run_name="runname",
+        tracking_uri=os.getenv('MLFLOW_TRACKING_URI'),
+    )
     
-    # Verify the tracking URI is the patched one
+    # Verify MLflow and MLFlowLogger resolve the configured tracking URI.
     assert mllogger._tracking_uri == expected_uri, (
         f"Import order {import_order} failed: "
         f"expected URI '{expected_uri}', got '{mllogger._tracking_uri}'"

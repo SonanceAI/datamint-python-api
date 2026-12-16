@@ -315,6 +315,88 @@ def _drop_notebook_requirements(path) -> None:
         conda_file.write_text(yaml.safe_dump(env, default_flow_style=False, sort_keys=False))
 
 
+def _snapshot_torch_devices(obj: Any):
+    """Record the current device of every parameter and buffer reachable from *obj*.
+
+    Also records the ``_device`` metadata attribute Lightning modules keep in
+    sync with their tensors (overwritten by ``.to()``/``.cpu()``), so restoring
+    tensors alone does not leave ``module.device`` reporting the wrong device.
+    """
+    params: list[tuple[torch.Tensor, torch.device]] = []
+    buffers: list[tuple[torch.nn.Module, str, torch.device]] = []
+    module_devices: list[tuple[torch.nn.Module, torch.device]] = []
+    seen_objects: set[int] = set()
+    seen_modules: set[int] = set()
+
+    def walk(value: Any) -> None:
+        value_id = id(value)
+        if value_id in seen_objects:
+            return
+        seen_objects.add(value_id)
+
+        if isinstance(value, torch.nn.Module):
+            if value_id in seen_modules:
+                return
+            seen_modules.add(value_id)
+            for param in value.parameters(recurse=False):
+                params.append((param, param.device))
+            for name, buffer in value._buffers.items():
+                if isinstance(buffer, torch.Tensor):
+                    buffers.append((value, name, buffer.device))
+            device_attr = value.__dict__.get('_device')
+            if isinstance(device_attr, torch.device):
+                module_devices.append((value, device_attr))
+            for child in value.children():
+                walk(child)
+            return
+
+        if isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            for item in value:
+                walk(item)
+        else:
+            state = getattr(value, '__dict__', None)
+            if isinstance(state, dict):
+                for item in state.values():
+                    walk(item)
+
+    walk(obj)
+    return params, buffers, module_devices
+
+
+def _restore_torch_devices(snapshot) -> None:
+    params, buffers, module_devices = snapshot
+    with torch.no_grad():
+        for param, device in params:
+            if param.data.device != device:
+                param.data = param.data.to(device)
+    for module, name, device in buffers:
+        buffer = module._buffers.get(name)
+        if isinstance(buffer, torch.Tensor) and buffer.device != device:
+            module._buffers[name] = buffer.to(device)
+    for module, device in module_devices:
+        if module.__dict__.get('_device') != device:
+            module._device = device
+
+
+def _snapshot_model_for_save(model: BaseDatamintModel):
+    model_state = dict(vars(model))
+    loader = model_state.get('_loader')
+    loader_state = dict(vars(loader)) if loader is not None and hasattr(loader, '__dict__') else None
+    return model_state, loader, loader_state
+
+
+def _restore_model_after_save(model: BaseDatamintModel, snapshot) -> None:
+    model_state, loader, loader_state = snapshot
+    if loader is not None and loader_state is not None:
+        vars(loader).clear()
+        vars(loader).update(loader_state)
+    vars(model).clear()
+    vars(model).update(model_state)
+
+
 def save_model(datamint_model: BaseDatamintModel,
                path,
                task_type: TaskType | str | None = None,
@@ -344,6 +426,12 @@ def save_model(datamint_model: BaseDatamintModel,
             the deploy container installs that exact code. Off by default, which
             makes the model depend on the published ``datamint==<version>``.
         **kwargs: Forwarded to :func:`mlflow.pyfunc.save_model`.
+
+    Note:
+        *datamint_model* is restored to its pre-save state (device placement,
+        linked-model caches) even when saving fails. The *mlflow_model* and
+        *model_config* arguments, however, are mutated in place with the flavor
+        metadata and are **not** rolled back on failure.
     """
     logger.debug(f"Saving DatamintModel to path: {path} "
                  f" class name: {datamint_model.__class__.__name__} "
@@ -366,98 +454,112 @@ def save_model(datamint_model: BaseDatamintModel,
     # Temp dirs holding built wheels; cleaned up after pyfunc.save_model copies them.
     _wheel_tmpdirs = {Path(p).parent.parent for p in extra_artifacts.values()}
 
-    if hasattr(datamint_model, '_clear_linked_models_cache'):
-        datamint_model._clear_linked_models_cache()
-
-    # signature = _process_signature(signature, datamint_model)
-    try:
-        input_example = _process_input_example(input_example, extra_params)
-    except Exception as e:
-        logger.error(f"Failed to process input example. {e}")
-        raise
-
-    linked_models = datamint_model._get_linked_models_uri() if hasattr(datamint_model, '_get_linked_models_uri') else {}
-    resolved_task_type = task_type or getattr(datamint_model, 'task_type', None)
-    task_type_value = resolved_task_type.value if isinstance(resolved_task_type, TaskType) else resolved_task_type
-    resolved_specs = annotation_specs or getattr(datamint_model, 'annotation_specs', None)
-    flavor_params = {
-        "datamint_version": datamint.__version__,
-        "supported_modes": supported_modes or datamint_model.get_supported_modes(),
-        "model_settings": asdict(datamint_model.settings),
-        "linked_models": linked_models,
-        "task_type": task_type_value,
-        "annotation_specs": [s.model_dump(mode='json', warnings='none', exclude_none=True) for s in resolved_specs] if resolved_specs else None,
-    }
-    mlflow_model.add_flavor(FLAVOR_NAME, **flavor_params)
-    model_config.update(flavor_params)
-
-    pyfunc_kwargs = dict(
-        path=path,
-        python_model=datamint_model,
-        data_path=data_path,
-        conda_env=conda_env,
-        mlflow_model=mlflow_model,
-        artifacts=artifacts,
-        code_paths=code_paths,
-        infer_code_paths=infer_code_paths,
-        signature=signature,
-        input_example=input_example,
-        pip_requirements=pip_requirements,
-        extra_pip_requirements=extra_pip_requirements,
-        metadata=metadata,
-        model_config=model_config,
-        streamable=streamable,
-        **kwargs
-    )
-
     import shutil as _shutil
 
-    pt_model = datamint_model.get_pytorch_model() if hasattr(datamint_model, 'get_pytorch_model') else None
-    if pt_model is not None:
+    model_snapshot = None
+    device_snapshot = None
+
+    try:
+        model_snapshot = _snapshot_model_for_save(datamint_model)
+        device_snapshot = _snapshot_torch_devices(datamint_model)
+
         if hasattr(datamint_model, '_clear_linked_models_cache'):
             datamint_model._clear_linked_models_cache()
-        datamint_model._clear_ptmodel()
-        _safe_module_to(pt_model, "cpu")
-        datamint_model.to_cpu_for_save()
-        with tempfile.NamedTemporaryFile() as tmp_file:
-            logger.debug(f"Saving PyTorch model to temporary file {tmp_file.name}")
-            torch.save(pt_model, tmp_file.name, pickle_module=mlflow_pytorch_pickle_module)
-            pyfunc_kwargs['artifacts'] = {
-                **artifacts,
-                DatamintModel._PYTORCH_ARTIFACT_NAME: tmp_file.name,
-            }
-            logger.debug(
-                "Saving PyFunc model with PyTorch artifact for model %s...",
-                datamint_model.__class__.__name__,
-            )
-            try:
+
+        # signature = _process_signature(signature, datamint_model)
+        try:
+            input_example = _process_input_example(input_example, extra_params)
+        except Exception as e:
+            logger.error(f"Failed to process input example. {e}")
+            raise
+
+        linked_models = datamint_model._get_linked_models_uri() if hasattr(datamint_model, '_get_linked_models_uri') else {}
+        resolved_task_type = task_type or getattr(datamint_model, 'task_type', None)
+        task_type_value = resolved_task_type.value if isinstance(resolved_task_type, TaskType) else resolved_task_type
+        resolved_specs = annotation_specs or getattr(datamint_model, 'annotation_specs', None)
+        flavor_params = {
+            "datamint_version": datamint.__version__,
+            "supported_modes": supported_modes or datamint_model.get_supported_modes(),
+            "model_settings": asdict(datamint_model.settings),
+            "linked_models": linked_models,
+            "task_type": task_type_value,
+            "annotation_specs": [s.model_dump(mode='json', warnings='none', exclude_none=True) for s in resolved_specs] if resolved_specs else None,
+        }
+        mlflow_model.add_flavor(FLAVOR_NAME, **flavor_params)
+        model_config.update(flavor_params)
+
+        pyfunc_kwargs = dict(
+            path=path,
+            python_model=datamint_model,
+            data_path=data_path,
+            conda_env=conda_env,
+            mlflow_model=mlflow_model,
+            artifacts=artifacts,
+            code_paths=code_paths,
+            infer_code_paths=infer_code_paths,
+            signature=signature,
+            input_example=input_example,
+            pip_requirements=pip_requirements,
+            extra_pip_requirements=extra_pip_requirements,
+            metadata=metadata,
+            model_config=model_config,
+            streamable=streamable,
+            **kwargs
+        )
+
+        pt_model = datamint_model.get_pytorch_model() if hasattr(datamint_model, 'get_pytorch_model') else None
+        if pt_model is not None:
+            if hasattr(datamint_model, '_clear_linked_models_cache'):
+                datamint_model._clear_linked_models_cache()
+            datamint_model._clear_ptmodel()
+            _safe_module_to(pt_model, "cpu")
+            datamint_model.to_cpu_for_save()
+            with tempfile.NamedTemporaryFile() as tmp_file:
+                logger.debug(f"Saving PyTorch model to temporary file {tmp_file.name}")
+                torch.save(pt_model, tmp_file.name, pickle_module=mlflow_pytorch_pickle_module)
+                pyfunc_kwargs['artifacts'] = {
+                    **artifacts,
+                    DatamintModel._PYTORCH_ARTIFACT_NAME: tmp_file.name,
+                }
+                logger.debug(
+                    "Saving PyFunc model with PyTorch artifact for model %s...",
+                    datamint_model.__class__.__name__,
+                )
                 result = mlflow.pyfunc.save_model(**pyfunc_kwargs)
-            finally:
-                for d in _wheel_tmpdirs:
-                    _shutil.rmtree(d, ignore_errors=True)
             _drop_notebook_requirements(path)
             return result
 
-    # DatamintLightningModule is an nn.Module itself, so its CUDA weights are
-    # embedded directly in the cloudpickle. Move to CPU before serialization
-    # so the pickle is device-agnostic and loads on CPU-only containers.
-    from torch import nn
-    _underlying = datamint_model.another_model if isinstance(datamint_model, _DatamintModelWrapper) else datamint_model
-    if isinstance(_underlying, nn.Module):
-        _underlying.cpu()
+        # DatamintLightningModule is an nn.Module itself, so its CUDA weights are
+        # embedded directly in the cloudpickle. Move to CPU before serialization
+        # so the pickle is device-agnostic and loads on CPU-only containers.
+        from torch import nn
+        _underlying = datamint_model.another_model if isinstance(datamint_model, _DatamintModelWrapper) else datamint_model
+        if isinstance(_underlying, nn.Module):
+            _underlying.cpu()
 
-    # Also ensure any torch modules held as attributes (e.g. inside LinkedModelLoader)
-    # are moved to CPU so the pickle is device-agnostic and loads on CPU-only containers.
-    datamint_model.to_cpu_for_save()
+        # Also ensure any torch modules held as attributes (e.g. inside LinkedModelLoader)
+        # are moved to CPU so the pickle is device-agnostic and loads on CPU-only containers.
+        datamint_model.to_cpu_for_save()
 
-    logger.debug(f'Saving PyFunc model for model {datamint_model.__class__.__name__}...')
-    try:
+        logger.debug(f'Saving PyFunc model for model {datamint_model.__class__.__name__}...')
         result = mlflow.pyfunc.save_model(**pyfunc_kwargs)
+        _drop_notebook_requirements(path)
+        return result
     finally:
+        # Restore in defensive blocks: a failure here (e.g. CUDA OOM) must not
+        # replace the original save error that triggered the cleanup.
+        if device_snapshot is not None:
+            try:
+                _restore_torch_devices(device_snapshot)
+            except Exception:
+                logger.exception("Failed to restore device state after save; tensors may be left on CPU.")
+        if model_snapshot is not None:
+            try:
+                _restore_model_after_save(datamint_model, model_snapshot)
+            except Exception:
+                logger.exception("Failed to restore model state after save.")
         for d in _wheel_tmpdirs:
             _shutil.rmtree(d, ignore_errors=True)
-    _drop_notebook_requirements(path)
-    return result
 
 
 def log_model(

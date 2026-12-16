@@ -184,6 +184,14 @@ class DatamintDataModule(L.LightningDataModule):
 
     def setup(self, stage: str | None = None) -> None:
         if self._splits_resolved:
+            # A stage-less setup() may have run earlier (e.g. eagerly from a
+            # trainer before building callbacks/logger). Still enforce the
+            # train-split requirement when Lightning asks for the 'fit' stage,
+            # otherwise the explicit error below would never fire.
+            if stage == "fit" and self._train_dataset is None:
+                raise ValueError(
+                    "No 'train' split found. Make sure the split config contains a 'train' key."
+                )
             return
 
         parts = self._resolve_dataset_splits()
@@ -301,15 +309,17 @@ class DatamintDataModule(L.LightningDataModule):
         """
         if self._splits_resolved:
             return self._val_dataset is not None
-        # Before setup(): infer from split configuration
+        # Before setup(): infer from split configuration without executing
+        # dataset.split(), which can perform API calls / randomized splitting.
         if not self._split and self._split_cfg is None and self._split_as_of_timestamp is None:
             return False
         if self._split_cfg is not None:
-            return 'val' in self._split_cfg
+            val_ratio = self._split_cfg.get('val')
+            return val_ratio is not None and val_ratio > 0
 
-        parts = self._resolve_dataset_splits()
-        val = parts.get("val")
-        return val is not None and len(val) > 0
+        # Project-scoped splits (no explicit ratios) are resolved in setup();
+        # assume a validation split is expected until then.
+        return True
 
     def get_dataset_split(self, split: str) -> DatamintBaseDataset | None:
         """Return the Datamint dataset for the given split. Falls back to the full dataset when the requested split is not available."""
@@ -318,7 +328,10 @@ class DatamintDataModule(L.LightningDataModule):
             'val': self._val_dataset,
             'test': self._test_dataset,
         }
-        return split_ds_map.get(split)
+        ds = split_ds_map.get(split)
+        if ds is not None or self._splits_resolved:
+            return ds
+        return self._resolve_dataset_splits().get(split)
 
     # def predict_dataloader(self) -> DataLoader:
     #     return DataLoader(

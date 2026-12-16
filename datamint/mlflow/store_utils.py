@@ -1,5 +1,6 @@
 import json
 import logging
+from typing import Literal, overload
 
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
@@ -7,7 +8,15 @@ from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
 _LOGGER = logging.getLogger(__name__)
 
 
-def resolve_project_id(project_id: str | None) -> str:
+@overload
+def resolve_project_id(project_id: str | None, *, required: Literal[True] = True) -> str: ...
+
+
+@overload
+def resolve_project_id(project_id: str | None, *, required: Literal[False]) -> str | None: ...
+
+
+def resolve_project_id(project_id: str | None, *, required: bool = True) -> str | None:
     """Resolve the project ID from the provided value or active context.
 
     An explicit ``project_id`` always wins. Otherwise, the MLflow request
@@ -15,8 +24,14 @@ def resolve_project_id(project_id: str | None) -> str:
     because scoped operations such as ``ModelsApi(project=...)`` set a
     ``WorkspaceContext`` without changing the process-wide active project.
 
+    Args:
+        project_id: Explicit project ID, or ``None`` to fall back to the active
+            workspace or project context.
+        required: If ``True`` (default), raise :class:`MlflowException` when no
+            project scope can be resolved. If ``False``, return ``None`` instead.
+
     Raises:
-        MlflowException: If no project scope can be resolved.
+        MlflowException: If ``required`` is ``True`` and no project scope can be resolved.
     """
     from mlflow.utils.workspace_context import get_request_workspace
 
@@ -32,6 +47,8 @@ def resolve_project_id(project_id: str | None) -> str:
         else:
             project_id = get_active_project_id()
         if not project_id:
+            if not required:
+                return None
             msg = ("No project_id provided and no active project found. "
                    "Please set the active project using `datamint.mlflow.set_project()` and "
                    "ensure it is called before `mlflow.set_experiment()` and `mlflow.start_run()`.")

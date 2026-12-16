@@ -39,14 +39,21 @@ def _to_bool_mask(annotation: 'BaseSegmentationAnnotation') -> np.ndarray:
     return np.squeeze(np.asarray(data)) > 0
 
 
+def _is_frame_scoped(ann: 'BaseSegmentationAnnotation') -> bool:
+    # Only a concrete frame_index makes an annotation pluggable into a volume;
+    # ``scope == 'frame'`` without an index (frame_ranges-style) cannot be
+    # placed, so treat it as a plain mask instead of failing.
+    return getattr(ann, 'frame_index', None) is not None
+
+
 def _combine_masks(anns: list['BaseSegmentationAnnotation'], depth: int | None) -> np.ndarray:
     """Mask for one class on one resource, handling the volume/slice-bridge case. """
-    if len(anns) == 1:
+    if len(anns) == 1 and not _is_frame_scoped(anns[0]):
         return _to_bool_mask(anns[0])
 
     frames = {}
     for ann in anns:
-        frame_index = ann.frame_index
+        frame_index = getattr(ann, 'frame_index', None)
         if frame_index is None:
             raise ValueError(
                 f"Multiple annotations named {ann.name!r} on the same resource, "
@@ -56,8 +63,8 @@ def _combine_masks(anns: list['BaseSegmentationAnnotation'], depth: int | None) 
         frames[frame_index] = _to_bool_mask(ann)
 
     h, w = next(iter(frames.values())).shape
-    depth = depth if depth is not None else max(frames) + 1
-    volume = np.zeros((depth, h, w), dtype=bool)
+    total_depth = max(depth or 0, max(frames) + 1)
+    volume = np.zeros((total_depth, h, w), dtype=bool)
     for frame_index, mask_2d in frames.items():
         volume[frame_index] = mask_2d
     return volume
@@ -120,13 +127,37 @@ def compute_segmentation_scores(
         for class_name in class_names:
             gt_anns_for_class = gt_by_class.get(class_name)
             pred_anns_for_class = pred_by_class.get(class_name)
-            gt_mask = _combine_masks(gt_anns_for_class, depth=None) if gt_anns_for_class else None
-            
-            # Reconstruct the prediction at the same depth as ground truth
-            pred_depth = gt_mask.shape[0] if gt_mask is not None and gt_mask.ndim == 3 else None
-            pred_mask = (
-                _combine_masks(pred_anns_for_class, depth=pred_depth) if pred_anns_for_class else None
+            frame_indices = [
+                getattr(ann, 'frame_index', None)
+                for ann in (gt_anns_for_class or []) + (pred_anns_for_class or [])
+                if getattr(ann, 'frame_index', None) is not None
+            ]
+            frame_depth = max(frame_indices) + 1 if frame_indices else None
+
+            gt_mask = (
+                _combine_masks(gt_anns_for_class, depth=frame_depth)
+                if gt_anns_for_class else None
             )
+
+            # Reconstruct the prediction at the same depth as ground truth.
+            target_depth = frame_depth
+            if gt_mask is not None and gt_mask.ndim == 3:
+                target_depth = max(target_depth or 0, gt_mask.shape[0])
+            pred_mask = (
+                _combine_masks(pred_anns_for_class, depth=target_depth)
+                if pred_anns_for_class else None
+            )
+            if pred_mask is not None and pred_mask.ndim == 3:
+                target_depth = max(target_depth or 0, pred_mask.shape[0])
+
+            if gt_mask is not None and gt_mask.ndim == 3 and target_depth and gt_mask.shape[0] < target_depth:
+                padded = np.zeros((target_depth, *gt_mask.shape[1:]), dtype=bool)
+                padded[:gt_mask.shape[0]] = gt_mask
+                gt_mask = padded
+            if pred_mask is not None and pred_mask.ndim == 3 and target_depth and pred_mask.shape[0] < target_depth:
+                padded = np.zeros((target_depth, *pred_mask.shape[1:]), dtype=bool)
+                padded[:pred_mask.shape[0]] = pred_mask
+                pred_mask = padded
 
             if gt_mask is None and pred_mask is None:
                 continue
@@ -135,6 +166,13 @@ def compute_segmentation_scores(
                 gt_mask = np.zeros(shape, dtype=bool)
             if pred_mask is None:
                 pred_mask = np.zeros(shape, dtype=bool)
+            # A single-frame 3D mask is equivalent to its 2D slice: score a
+            # frame-scoped mask against an image-scoped one instead of dropping
+            # the pair on a leading-dimension mismatch.
+            if gt_mask.ndim == 3 and gt_mask.shape[0] == 1 and pred_mask.ndim == 2:
+                gt_mask = gt_mask[0]
+            elif pred_mask.ndim == 3 and pred_mask.shape[0] == 1 and gt_mask.ndim == 2:
+                pred_mask = pred_mask[0]
             if gt_mask.shape != pred_mask.shape:
                 _LOGGER.warning(
                     "Skipping class %r on resource %r: ground truth and prediction "

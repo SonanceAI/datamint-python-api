@@ -335,9 +335,18 @@ parts   = dataset.split()
 test_ds = parts["test"]
 print(f"Test split: {len(test_ds)} images")
 
+test_resources = list(test_ds.resources)
+sample = random.sample(test_resources, min(3, len(test_resources)))
+
+# Fetch ground truth for the samples to visualize, before uploading predictions
+# so the comparison below is not contaminated by the uploaded prediction annotations.
+ground_truths = {
+    resource.id: resource.fetch_annotations(annotation_type="square")
+    for resource in sample
+}
+
 # Run inference and upload predictions back
 class_counts: dict = defaultdict(int)
-test_resources = list(test_ds.resources)
 
 for resource in test_resources:
     predictions = model.predict([resource])
@@ -355,7 +364,6 @@ print()
 print("Open app.datamint.io to compare predictions with ground truth.")
 
 # Visualize ground truth vs. predictions for a few random test samples
-sample = random.sample(test_resources, min(3, len(test_resources)))
 fig, axes = plt.subplots(len(sample), 2, figsize=(12, 5 * len(sample)))
 if len(sample) == 1:
     axes = [axes]
@@ -369,7 +377,7 @@ for row, resource in enumerate(sample):
     ax_gt.imshow(img_np)
     ax_gt.set_title(f"Ground truth: {resource.filename[:30]}", fontsize=8)
     ax_gt.axis("off")
-    for box in resource.fetch_annotations(annotation_type="square"):
+    for box in ground_truths.get(resource.id, []):
         x1, y1, _ = box.geometry.point1
         x2, y2, _ = box.geometry.point2
         ax_gt.add_patch(mpatches.Rectangle(
@@ -799,10 +807,16 @@ parts   = dataset.split()
 test_ds = parts["test"]
 print(f"Test split: {len(test_ds)} images")
 
+# Fetch ground truth before uploading predictions so the accuracy and
+# visualization below compare against labels, not uploaded predictions.
+test_resources = list(test_ds.resources)
+ground_truths = {
+    resource.id: resource.fetch_annotations(annotation_type="category")
+    for resource in test_resources
+}
+
 # Run inference and upload predictions back
 correct = 0
-test_resources = list(test_ds.resources)
-
 for resource in test_resources:
     predictions = model.predict([resource])
     pred_anns = predictions[0] if predictions else []
@@ -814,7 +828,7 @@ for resource in test_resources:
             value=ann.value,
         )
 
-    gt_anns = resource.fetch_annotations(annotation_type="category")
+    gt_anns = ground_truths.get(resource.id, [])
     if gt_anns and pred_anns and gt_anns[0].value == pred_anns[0].value:
         correct += 1
 
@@ -836,7 +850,7 @@ for ax, resource in zip(axes, sample):
     ax.imshow(img_np)
     ax.axis("off")
 
-    gt_anns  = resource.fetch_annotations(annotation_type="category")
+    gt_anns  = ground_truths.get(resource.id, [])
     pred_anns = model.predict([resource])[0] if model else []
 
     gt_label   = gt_anns[0].value if gt_anns else "?"
@@ -1234,7 +1248,7 @@ _SEG_SCRIPT_05 = """\
 # ground truth vs. predictions for a few test samples.
 #
 # model.predict() returns ImageSegmentation objects with a .mask (numpy array).
-# api.annotations.upload_segmentations accepts a numpy array directly.
+# The annotations API accepts a numpy array directly for segmentation uploads.
 
 import random
 import numpy as np
@@ -1268,6 +1282,15 @@ parts          = dataset.split()
 test_ds        = parts["test"]
 test_resources = list(test_ds.resources)
 print(f"Test split: {len(test_resources)} images")
+
+sample = random.sample(test_resources, min(4, len(test_resources)))
+
+# Fetch ground truth for the samples to visualize, before uploading predictions
+# so the comparison below is not contaminated by the uploaded prediction annotations.
+ground_truths = {
+    resource.id: resource.fetch_annotations(annotation_type="segmentation")
+    for resource in sample
+}
 
 # Run inference and upload predictions back
 for resource in test_resources:
@@ -1312,7 +1335,6 @@ def _overlay(ax, img_np, anns):
     ax.axis("off")
 
 
-sample = random.sample(test_resources, min(4, len(test_resources)))
 fig, axes = plt.subplots(len(sample), 2, figsize=(10, 5 * len(sample)))
 if len(sample) == 1:
     axes = [axes]
@@ -1321,7 +1343,7 @@ for row_axes, resource in zip(axes, sample):
     img = resource.fetch_file_data(auto_convert=True)
     img_np = np.array(img) if isinstance(img, Image.Image) else img
 
-    gt_anns   = resource.fetch_annotations(annotation_type="segmentation")
+    gt_anns   = ground_truths.get(resource.id, [])
     pred_anns = model.predict([resource])[0]
 
     _overlay(row_axes[0], img_np, gt_anns)

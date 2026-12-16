@@ -5,7 +5,6 @@ based on Datamint configuration.
 
 import logging
 import os
-import sys
 
 from datamint import configs
 from datamint.utils.urls import derive_mlflow_url
@@ -70,6 +69,14 @@ def setup_mlflow_environment(overwrite: bool = False,
 
     Returns:
         bool: True if success, False otherwise.
+
+    Note:
+        ``lightning.pytorch.loggers.MLFlowLogger`` resolves its default
+        ``tracking_uri`` from the ``MLFLOW_TRACKING_URI`` environment variable
+        at *import time*. Code that constructs an ``MLFlowLogger`` after calling
+        this function should pass ``tracking_uri=mlflow.get_tracking_uri()``
+        explicitly; otherwise the logger may fall back to a local ``./mlruns``
+        directory instead of the Datamint tracking server.
     """
     api_key = get_datamint_api_key()
     mlflow_uri = _get_mlflowdatamint_uri()
@@ -110,23 +117,6 @@ def setup_mlflow_environment(overwrite: bool = False,
         import mlflow
         _LOGGER.debug(f"Setting MLflow tracking URI to: {effective_uri}")
         mlflow.set_tracking_uri(effective_uri)
-
-    if 'lightning.pytorch.loggers' in sys.modules:
-        # import lightning.pytorch.loggers
-        # importlib.reload(lightning.pytorch.loggers)
-        from lightning.pytorch.loggers import MLFlowLogger
-
-        # 1. Convert the immutable defaults tuple to a mutable list
-        current_defaults = list(MLFlowLogger.__init__.__defaults__)
-
-        # 2. Update the default value for 'tracking_uri'
-        # Based on the signature, 'tracking_uri' is the 3rd argument with a default (index 2)
-        # Signature: (experiment_name, run_name, tracking_uri, ...)
-        if current_defaults[2] != effective_uri:
-            current_defaults[2] = effective_uri
-            # 3. Apply the modified defaults back to the class
-            MLFlowLogger.__init__.__defaults__ = tuple(current_defaults)
-
 
     return True
 

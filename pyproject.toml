@@ -1,8 +1,11 @@
+[build-system]
+requires = ["poetry-core>=2.0.0"]
+build-backend = "poetry.core.masonry.api"
+
 [project]
 name = "datamint"
 description = "A library for interacting with the Datamint API, designed for efficient data management, processing and Deep Learning workflows."
 version = "2.60.0"
-dynamic = ["dependencies"]
 requires-python = ">=3.10"
 readme = "README.md"
 authors = [{ name = "SonanceAI" }]
@@ -20,7 +23,69 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "numpy",
+    "torch>=2.4.1",
+    "torchvision>=0.19.1",
+    "tqdm>=4.0.0,<5",
+    "requests>=2.0.0,<3",
     "httpx>=0.28.1",
+    "aiohttp>=3.0.0,<4",
+    "kagglehub>=1.0.0",
+    "pyyaml>=5.0.0",
+    "pydicom>=3.0.0,<4",
+    "nest-asyncio>=1.0.0,<2",
+    "humanize>=4.0.0,<5",
+    "rich>=10.0.0",
+    # nibabel 5.5 reads the file in get_fdata() even when cached, which breaks NIfTI loaded from a closed gzip stream
+    "nibabel>=4.0.0,<5.5",
+    "pylibjpeg>=2.0.0,<3",
+    "pylibjpeg-libjpeg>=2.0.0,<3",
+    "opencv-python>=4.0.0",
+    "av>=11.0.0",
+    "platformdirs>=4.0.0,<5",
+    "pandas>=2.0.0",
+    "matplotlib",
+    "lightning[extra]>=2.5.6",
+    "mlflow~=3.18.0",
+    "Flask<4",
+    "Flask-Cors<7",
+    "albumentations>=2.0.0",
+    "lazy-loader>=0.3.0",
+    "medimgkit>=0.17.0",
+    "jinja2>=3.1",
+    "typing_extensions>=4.0.0",
+    "pydantic>=2.6.4",
+    "certifi>=2025.0.0",
+    "argcomplete>=3.0.0",
+    "cachetools>=6.0.0",
+    "segmentation-models-pytorch>=0.5.0",
+    "backports-strenum; python_version < '3.11'",
+    "podman>=5.0.0,<6",
+]
+
+[project.optional-dependencies]
+docs = [
+    "sphinx>=5.0",
+    "sphinx_rtd_theme>=2.0.0",
+    "sphinx-tabs>=3.0.0",
+    "sphinx-rtd-dark-mode>=1.3.0",
+    "setuptools>=57.0",
+]
+dev = [
+    "pytest>=9.0.3,<10",
+    "pytest-cov>=7.1.0,<8",
+    "responses>=0.20.0,<0.21",
+    "aioresponses>=0.7.0,<0.8",
+    "respx>=0.22.0",
+    "ruff>=0.16.1,<0.17",
+]
+nnunet = ["nnunetv2>=2.4,<3.0", "filelock>=3.0"]
+detection = ["yolox-datamint>=0.3.1"]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.3.0",
+    "ipywidgets>=8.1.9",
 ]
 
 [project.urls]
@@ -28,120 +93,23 @@ Homepage = "https://datamint.io"
 Repository = "https://github.com/SonanceAI/datamint-python-api"
 
 [project.scripts]
-datamint = 'datamint.__main__:main'
+datamint = "datamint.__main__:main"
 
-[tool.poetry]
-# license = "Proprietary" # https://python-poetry.org/docs/pyproject/
-include = [
-    { path = "datamint/logging.yaml", format = ["sdist", "wheel"] },
-    { path = "datamint/mlflow/models/Dockerfile.template", format = ["sdist", "wheel"] },
-]
-packages = [{ include = "datamint" }]
-
-# https://python-poetry.org/docs/dependency-specification/
-[tool.poetry.dependencies]
-numpy = "*"
-torch = ">=2.4.1"
-torchvision = ">=0.19.1"
-tqdm = "^4.0.0"
-requests = "^2.0.0"
-kagglehub = ">=1.0.0"
-pyyaml = ">=5.0.0"
-pydicom = "^3.0.0"
-aiohttp = "^3.0.0"
-nest-asyncio = "^1.0.0"
-humanize = "^4.0.0"
-rich = ">=10.0.0"
-# nibabel 5.5 reads the file in get_fdata() even when cached, which breaks NIfTI loaded from a closed gzip stream
-nibabel = ">=4.0.0,<5.5"
-pylibjpeg = { version = "^2.0.0" }
-pylibjpeg-libjpeg = { version = "^2.0.0" }
-opencv-python = ">=4.0.0"
-av = ">=11.0.0"
-platformdirs = "^4.0.0"
-pandas = ">=2.0.0"
-matplotlib = "*"
-lightning = { extras = ['extra'], version = ">=2.5.6" }
-mlflow = "~=3.18.0"
-Flask = { version = "<4" }
-Flask-Cors = { version = "<7" }
-albumentations = ">=2.0.0"
-lazy-loader = ">=0.3.0"
-medimgkit = ">=0.17.0"
-jinja2 = ">=3.1"
-typing_extensions = ">=4.0.0"
-pydantic = ">=2.6.4"
-certifi = ">=2025.0.0"
-httpx = "*"
-argcomplete = ">=3.0.0"
-cachetools = ">=6.0.0"
-segmentation-models-pytorch = ">=0.5.0"
-backports-strenum = { version = "*", python = "<3.11" }
-podman = "^5.0.0"
-# For compatibility with the datamintapi package
-# datamintapi = "0.0.*"
-# Extra dependencies for docs
-sphinx = { version = ">=5.0", optional = true }
-sphinx_rtd_theme = { version = ">=2.0.0", optional = true }
-sphinx-tabs = { version = ">=3.0.0", optional = true }
-sphinx-rtd-dark-mode = { version = ">=1.3.0", optional = true }
-setuptools = { version = ">=57.0", optional = true }
-# Extra dependencies for dev
-nnunetv2 = { version = ">=2.4,<3.0", optional = true }
-filelock = { version = ">=3.0", optional = true }
-yolox-datamint = { version = ">=0.3.1", optional = true }
-# Dev dependencies: also exposed as the `dev` extra so `pip install .[dev]` works.
-# Keep in sync with [tool.poetry.group.dev.dependencies].
-pytest = { version = "^9.0.3", optional = true }
-pytest-cov = { version = "^7.1.0", optional = true }
-responses = { version = "^0.20.0", optional = true }
-aioresponses = { version = "^0.7.0", optional = true }
-respx = { version = ">=0.22.0", optional = true }
-ruff = { version = "^0.16.1", optional = true }
-
-
-[tool.poetry.group.dev.dependencies] # for `poetry install` (source of truth; keep in sync with the optional entries above)
-pytest = "^9.0.3"
-pytest-cov = "^7.1.0"
-responses = "^0.20.0"
-aioresponses = "^0.7.0"
-respx = ">=0.22.0"
-ruff = "^0.16.1"
-
-# Extra dependencies
-[tool.poetry.extras]
-docs = ["sphinx", "sphinx-rtd-theme", "sphinx-tabs", "sphinx-rtd-dark-mode", "setuptools"]
-dev = ["pytest", "pytest-cov", "responses", "aioresponses", "respx", "ruff"]
-nnunet = ["nnunetv2", "filelock"]
-detection = ["yolox-datamint"]
-
-[build-system]
-requires = ["poetry-core>=2.0.0"]
-build-backend = "poetry.core.masonry.api"
-
-[dependency-groups]
-dev = [
-    "ipykernel>=7.3.0",
-    "ipywidgets>=8.1.9",
-    "pytest>=9.2.0",
-    "respx>=0.23.1",
-]
-
-[tool.poetry.plugins."mlflow.tracking_store"]
+[project.entry-points."mlflow.tracking_store"]
 datamint = "datamint.mlflow.tracking.datamint_store:DatamintStore"
 http = "datamint.mlflow.tracking.datamint_store:DatamintStore"
 https = "datamint.mlflow.tracking.datamint_store:DatamintStore"
 
-[tool.poetry.plugins."mlflow.artifact_repository"]
+[project.entry-points."mlflow.artifact_repository"]
 datamint = "datamint.mlflow.artifact.datamint_artifacts_repo:DatamintArtifactsRepository"
 http = "datamint.mlflow.artifact.datamint_artifacts_repo:DatamintArtifactsRepository"
 https = "datamint.mlflow.artifact.datamint_artifacts_repo:DatamintArtifactsRepository"
 mlflow-artifacts = "datamint.mlflow.artifact.datamint_artifacts_repo:DatamintArtifactsRepository"
 
-[tool.poetry.plugins."mlflow.default_experiment_provider"]
+[project.entry-points."mlflow.default_experiment_provider"]
 datamint = "datamint.mlflow.tracking.default_experiment:DatamintExperimentProvider"
 
-[tool.poetry.plugins."mlflow.model_registry_store"]
+[project.entry-points."mlflow.model_registry_store"]
 datamint = "datamint.mlflow.models.datamint_model_store:DatamintModelRegistryStore"
 http = "datamint.mlflow.models.datamint_model_store:DatamintModelRegistryStore"
 https = "datamint.mlflow.models.datamint_model_store:DatamintModelRegistryStore"
