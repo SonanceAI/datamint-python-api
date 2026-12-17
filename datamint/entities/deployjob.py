@@ -123,12 +123,9 @@ _DEPLOY_JOB_HTML_TEMPLATE = """\
                border-radius: 14px; background: var(--vscode-textCodeBlock-background, rgba(127,127,127,0.08));">
       <div style="font-size: 12px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
                  color: var(--vscode-descriptionForeground, #57606a);">Recent logs</div>
-      <div style="margin-top: 8px; font-size: 13px; line-height: 1.6;
-                 font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;">
-        {%- for line in recent_logs %}
-        {{ line }}{% if not loop.last %}<br/>{% endif %}
-        {%- endfor %}
-      </div>
+      <pre style="margin: 8px 0 0 0; font-size: 12px; line-height: 1.5;
+                  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+                  white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto;">{{ recent_logs }}</pre>
     </div>
     {%- endif %}
 
@@ -161,7 +158,7 @@ class DeployJob(BaseEntity):
     progress_percentage: int = 0
     current_step: str | None = None
     with_gpu: bool = False
-    recent_logs: list[str] | None = None
+    recent_logs: str | None = None
     started_at: str | None = None
     completed_at: str | None = None
 
@@ -170,9 +167,17 @@ class DeployJob(BaseEntity):
     def _convert_build_logs(cls, value: str | None) -> str:
         return value if value is not None else ""
 
+    @field_validator("recent_logs", mode="before")
+    @classmethod
+    def _coerce_recent_logs(cls, value: str | list[str] | None) -> str | None:
+        if isinstance(value, list):
+            return "\n".join(str(line) for line in value) or None
+        return value
+
     def _repr_html_(self) -> str:
         """Rich HTML representation for Jupyter Notebooks."""
         progress_value = max(0, min(self.progress_percentage, 100))
+        tail_logs = "\n".join(self.recent_logs.splitlines()[-20:]) if self.recent_logs else None
         return _get_deploy_job_template().render(
             status_lower=self.status.lower(),
             status=self.status,
@@ -193,7 +198,7 @@ class DeployJob(BaseEntity):
                 ('Completed', self.completed_at),
             ],
             error_message=self.error_message,
-            recent_logs=self.recent_logs[-3:] if self.recent_logs else None,
+            recent_logs=tail_logs,
         )
 
     @property
