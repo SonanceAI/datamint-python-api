@@ -136,4 +136,4 @@ def test_fit_calls_pipeline_steps_in_order(trainer):
                side_effect=lambda *_: order.append('register')), \
          patch.object(trainer, '_start_mlflow_run'):
         trainer.fit()
-    assert order == ['id', 'env', 'fp', 'pre', 'train', 'pred', 'imp', 'deploy', 'register']
+    assert order == ['id', 'env', 'fp', 'pre', 'train', 'pred', 'deploy', 'register', 'imp']
