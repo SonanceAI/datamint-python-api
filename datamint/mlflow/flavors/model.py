@@ -281,7 +281,10 @@ class BaseDatamintModel(PythonModel, ABC):
         :class:`~datamint.mlflow.flavors.prediction_router.DeployedModelPrompts` instance before dispatch,
         so ``predict_*`` handlers receive a typed object rather than a raw dict. 
         """
-        logger.info(f'Predicting on {len(model_input)} resources')
+        logger.info(
+            "[%s] Starting prediction on %d resources | device=%s",
+            self.__class__.__name__, len(model_input), self.inference_device,
+        )
         try:
             params = dict(params or {})
             log_predictions = params.pop('log_predictions', False)
@@ -289,7 +292,6 @@ class BaseDatamintModel(PythonModel, ABC):
 
             raw_prompts = params.pop('prompts', None)
             if raw_prompts is not None:
-                
                 # Sent JSON-encoded
                 if isinstance(raw_prompts, str):
                     raw_prompts = json.loads(raw_prompts)
@@ -299,15 +301,22 @@ class BaseDatamintModel(PythonModel, ABC):
                     else DeployedModelPrompts.from_dict(raw_prompts)
                 )
 
-
             result = self._router.dispatch(model_input, params)
+            logger.info(
+                "[%s] Prediction completed | results_count=%d",
+                self.__class__.__name__, len(result),
+            )
 
             if log_predictions:
+                logger.info("[%s] Logging predictions to server", self.__class__.__name__)
                 self._log_predictions(model_input, result, model_name=model_name)
 
             return result
         except Exception as e:
-            logger.error(f'Failed to predict on {len(model_input)} resources: {e}')
+            logger.error(
+                "[%s] Failed to predict on %d resources: %s",
+                self.__class__.__name__, len(model_input), e,
+            )
             logger.exception(e)
             raise
 
@@ -396,13 +405,58 @@ class BaseDatamintModel(PythonModel, ABC):
         if "slice" in self.get_supported_modes():
             axis: ViewPlane = 'axial'
             results = []
-            for resource in model_input:
+            
+            logger.info(
+                "[%s] Starting volume prediction for %d resource(s)",
+                self.__class__.__name__, len(model_input),
+            )
+            
+            for resource_idx, resource in enumerate(model_input):
+                # Get resource identifier for logging
+                resource_id = getattr(resource, 'id', getattr(resource, 'filename', f'resource_{resource_idx}'))
+                logger.info(
+                    "[%s] Processing volume %d/%d: %s",
+                    self.__class__.__name__, resource_idx + 1, len(model_input), resource_id,
+                )
+                
                 slices = SlicedVolumeResource.slice_over(resource, slice_axis=axis)
+                slice_count = len(slices)
+                
+                logger.info(
+                    "[%s] Volume %s has %d slices to process",
+                    self.__class__.__name__, resource_id, slice_count,
+                )
+                
                 resource_anns: list = []
-                for sliced in slices:
+                next_progress_threshold = 10  # Start at 10%
+                
+                for slice_idx, sliced in enumerate(slices):
+                    # Calculate and log progress at 10% intervals
+                    progress_percent = int((slice_idx + 1) * 100 / slice_count) if slice_count > 0 else 100
+                    
+                    if progress_percent >= next_progress_threshold:
+                        logger.info(
+                            "[%s] Volume %s progress: %d%% (%d/%d slices)",
+                            self.__class__.__name__, resource_id, progress_percent, slice_idx + 1, slice_count,
+                        )
+                        next_progress_threshold += 10
+                    
                     preds = self.predict_slice([sliced], slice_index=sliced.slice_index, axis=axis, **kwargs)
                     resource_anns.extend(preds[0])
+                
+                logger.info(
+                    "[%s] Completed volume %s: %d annotations generated",
+                    self.__class__.__name__, resource_id, len(resource_anns),
+                )
+                
                 results.append(resource_anns)
+            
+            total_annotations = sum(len(res) for res in results)
+            logger.info(
+                "[%s] Volume prediction completed: %d resource(s), %d total annotations",
+                self.__class__.__name__, len(model_input), total_annotations,
+            )
+            
             return results
         raise NotImplementedError("predict_volume is not implemented")
 
