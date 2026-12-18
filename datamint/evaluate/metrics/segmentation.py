@@ -30,13 +30,45 @@ class SegmentationScores:
     """{'dice': ..., 'iou': ...} -- mean of per_class means."""
 
 
-def _to_bool_mask(annotation: 'BaseSegmentationAnnotation') -> np.ndarray:
+@dataclass
+class _ClassMask:
+    """One class of a multi-class semantic annotation, already split into its own mask."""
+    name: str
+    mask: np.ndarray
+    frame_index: int | None = None
+
+
+def _to_array(annotation: 'BaseSegmentationAnnotation') -> np.ndarray:
     data = annotation.fetch_file_data(auto_convert=True, use_cache=True)
     if hasattr(data, 'get_fdata'):
-        
         # nibabel Nifti1Image
         data = data.get_fdata()
-    return np.squeeze(np.asarray(data)) > 0
+    return np.squeeze(np.asarray(data))
+
+
+def _to_bool_mask(annotation: 'BaseSegmentationAnnotation | _ClassMask') -> np.ndarray:
+    if isinstance(annotation, _ClassMask):
+        return annotation.mask
+    return _to_array(annotation) > 0
+
+
+def _split_by_class_map(anns: Sequence['BaseSegmentationAnnotation']) -> list:
+    """Split multi-class semantic annotations into one mask per ``class_map`` entry.
+
+    A named annotation with a single-entry ``class_map`` is a plain binary mask and is
+    kept as is, since its stored values aren't guaranteed to match the label.
+    """
+    out = []
+    for ann in anns:
+        class_map = getattr(ann, 'class_map', None)
+        if not class_map or (len(class_map) == 1 and ann.name):
+            out.append(ann)
+            continue
+        labels = _to_array(ann)
+        frame_index = getattr(ann, 'frame_index', None)
+        for label, class_name in class_map.items():
+            out.append(_ClassMask(class_name, labels == int(label), frame_index))
+    return out
 
 
 def _is_frame_scoped(ann: 'BaseSegmentationAnnotation') -> bool:
@@ -116,10 +148,10 @@ def compute_segmentation_scores(
 
     for resource_id, gt_anns, pred_anns in zip(resource_ids, ground_truths, predictions):
         gt_by_class: dict[str, list] = {}
-        for ann in gt_anns:
+        for ann in _split_by_class_map(gt_anns):
             gt_by_class.setdefault(ann.name, []).append(ann)
         pred_by_class: dict[str, list] = {}
-        for ann in pred_anns:
+        for ann in _split_by_class_map(pred_anns):
             pred_by_class.setdefault(ann.name, []).append(ann)
         class_names = set(gt_by_class) | set(pred_by_class)
 
