@@ -227,19 +227,8 @@ class BaseDatamintModel(PythonModel, ABC):
     # ------------------------------------------------------------------
 
     def _move_to_device(self, device: str) -> None:
-        """Move all torch modules to *device* in-place.
-
-        If ``self`` is itself a :class:`torch.nn.Module`, a single
-        ``self.to(device)`` call relocates all parameters and buffers at once
-        (most efficient path).  Otherwise every :class:`torch.nn.Module`
-        found in ``self.__dict__`` is moved individually.
-        """
-        if isinstance(self, torch.nn.Module):
-            _safe_module_to(self, device)
-            return
-        for attr_value in vars(self).values():
-            if isinstance(attr_value, torch.nn.Module):
-                _safe_module_to(attr_value, device)
+        """Move all reachable torch modules to *device* in-place."""
+        _move_torch_modules_to_device(self, device)
 
     def to_cpu_for_save(self) -> None:
         """Move all reachable torch modules to CPU before pickling.
@@ -715,9 +704,13 @@ class _DatamintModelWrapper(BaseDatamintModel):
     def task_type(self) -> TaskType | None:  # type: ignore[override]
         return getattr(self.another_model, 'task_type', None)
 
+    @property
+    def annotation_specs(self) -> list[AnnotationSpec] | None:  # type: ignore[override]
+        return getattr(self.another_model, 'annotation_specs', None)
+
     @override
     def _create_router(self) -> PredictionRouter:
-        return PredictionRouter(self.another_model, type(self.another_model))
+        return PredictionRouter(self.another_model, BaseDatamintModel)
 
     @override
     def load_context(self, context: PythonModelContext) -> None:

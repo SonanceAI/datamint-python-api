@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 import requests
 
 from datamint.entities.annotations import Annotation, annotation_from_dict
-from datamint.entities.resource import LocalResource
+from datamint.entities.resource import BaseResource, LocalResource
 
 if TYPE_CHECKING:
     from datamint.api.client import Api
@@ -31,7 +31,12 @@ def _prepare_local_resource(
     
     resource = api_client.resources.get_by_id(resource_id)
     raw_data = resource.fetch_file_data(auto_convert=False)
-    return LocalResource(raw_data=raw_data, **resource.model_dump(exclude_defaults=True))
+    base_fields = {
+        field_name: getattr(resource, field_name)
+        for field_name in BaseResource.model_fields
+        if hasattr(resource, field_name)
+    }
+    return LocalResource(raw_data=raw_data, **base_fields)
 
 
 def predict_local(

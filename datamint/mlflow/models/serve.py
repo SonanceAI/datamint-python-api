@@ -19,7 +19,7 @@ def _configure_gpu_device():
     Also attempts to detect CUDA availability at startup.
     """
     device = os.environ.get('MLFLOW_DEFAULT_PREDICTION_DEVICE', 'cpu')
-    if device == 'cuda':
+    if device.startswith('cuda'):
         if 'CUDA_VISIBLE_DEVICES' in os.environ:
             _LOGGER.info(
                 "CUDA_VISIBLE_DEVICES already set to: %s",
@@ -71,9 +71,8 @@ def _configure_gpu_device():
         except ImportError:
             _LOGGER.info("PyTorch not installed; skipping CUDA availability check")
     else:
-        # Explicitly clear CUDA_VISIBLE_DEVICES for CPU-only mode
-        if 'CUDA_VISIBLE_DEVICES' in os.environ:
-            del os.environ['CUDA_VISIBLE_DEVICES']
+        # Explicitly hide all GPUs in CPU-only mode (unsetting exposes all GPUs)
+        os.environ['CUDA_VISIBLE_DEVICES'] = ''
         _LOGGER.info("Running on device: %s", device)
 
 

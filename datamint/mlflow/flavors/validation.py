@@ -195,8 +195,12 @@ def _check_inference(
             issues.append(ValidationIssue('output_nonempty', True, 'all predictions non-empty'))
 
     try:
-        from datamint.mlflow.flavors.datamint_flavor import _process_signature
-        signature = _process_signature(None, model)
+        from mlflow.models import infer_signature
+
+        from datamint.mlflow.flavors.datamint_flavor import _process_input_example
+
+        data_example, params_example = _process_input_example(None)
+        signature = infer_signature(model_input=data_example, params=params_example)
         issues.append(ValidationIssue('signature', True, 'MLflow signature inferred'))
     except Exception as e:
         issues.append(ValidationIssue('signature', False, f'signature inference failed: {e}', 'warning'))

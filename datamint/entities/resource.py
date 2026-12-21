@@ -145,7 +145,7 @@ class BaseResource(BaseEntity, ABC):
         """Check if the resource is a single-frame image."""
         if not self.mimetype:
             return False
-        return self.mimetype.startswith('image/') and self.mimetype != 'image/nifti'
+        return self.mimetype.startswith('image/') and not self.is_nifti()
 
     def is_dicom(self) -> bool:
         """Check if the resource is a DICOM file.
@@ -872,26 +872,49 @@ class LocalResource(BaseResource):
                 super().__init__(**local_data)
                 return
 
+        def _resolve_mimetype(raw_or_path: Any, filename: str | None) -> str:
+            detected, _ = guess_type(raw_or_path)
+            if (
+                filename
+                and filename.casefold().endswith(('.nii.gz', '.nii'))
+                and detected in (None, DEFAULT_MIME_TYPE, 'application/gzip')
+            ):
+                return 'application/x-nifti'
+            return detected if detected else DEFAULT_MIME_TYPE
+
+        source_file_defaults: dict[str, Any] = {}
         if convert_to_bytes and local_filepath:
-            with open(local_filepath, 'rb') as f:
-                raw_data = f.read()
-                local_filepath = None
+            file_path = Path(local_filepath)
+            if not file_path.exists():
+                raise FileNotFoundError(f"File not found: {file_path}")
+            source_file_defaults = {
+                'location': str(file_path),
+                'filename': file_path.name,
+                'modality': detect_modality(file_path),
+                'mimetype': _resolve_mimetype(file_path, file_path.name),
+                'created_at': datetime.fromtimestamp(file_path.stat().st_ctime).isoformat(),
+            }
+            raw_data = file_path.read_bytes()
+            local_filepath = None
         if raw_data is not None:
             assert raw_data is not None
-            if isinstance(raw_data, str):
-                mimetype, _ = guess_type(raw_data.encode())
+            filename = kwargs.get('filename') or source_file_defaults.get('filename') or 'raw_data'
+            if 'mimetype' in source_file_defaults:
+                mimetype = source_file_defaults['mimetype']
+            elif isinstance(raw_data, str):
+                mimetype = _resolve_mimetype(raw_data.encode(), filename)
             else:
-                mimetype, _ = guess_type(raw_data)
+                mimetype = _resolve_mimetype(raw_data, filename)
             default_values = {
                 'id': '',
                 'storage': '',
-                'location': '',
-                'filename': 'raw_data',
-                'modality': None,
-                'mimetype': mimetype if mimetype else DEFAULT_MIME_TYPE,
+                'location': source_file_defaults.get('location', ''),
+                'filename': filename,
+                'modality': source_file_defaults.get('modality', None),
+                'mimetype': mimetype,
                 'size': len(raw_data),
                 'status': 'local',
-                'created_at': datetime.now().isoformat(),
+                'created_at': source_file_defaults.get('created_at', datetime.now().isoformat()),
                 'created_by': '',
                 'source_filepath': None,
             }
@@ -909,10 +932,9 @@ class LocalResource(BaseResource):
             if not file_path.exists():
                 raise FileNotFoundError(f"File not found: {file_path}")
 
-            mimetype, _ = guess_type(file_path)
-            if mimetype is None or mimetype == DEFAULT_MIME_TYPE:
+            mimetype = _resolve_mimetype(file_path, file_path.name)
+            if mimetype == DEFAULT_MIME_TYPE:
                 logger.warning(f"Could not determine mimetype for file: {file_path}")
-                mimetype = mimetype or DEFAULT_MIME_TYPE
             size = file_path.stat().st_size
             created_at = datetime.fromtimestamp(file_path.stat().st_ctime).isoformat()
 

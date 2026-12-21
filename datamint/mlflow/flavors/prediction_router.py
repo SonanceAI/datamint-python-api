@@ -226,16 +226,23 @@ class PredictionRouter:
 
     def _resolve_mode(self, model_input: list, params: dict) -> PredictionMode:
         mode_str = params.get("mode", PredictionMode.DEFAULT.value)
-        try:
-            is_all_image = all(
-                getattr(r, "mimetype", "").startswith("image/") for r in model_input
-            )
-        except Exception:
+        if not model_input:
             is_all_image = False
-        try:
-            is_all_volume = all(r.is_volume() for r in model_input)
-        except Exception:
             is_all_volume = False
+        else:
+            try:
+                is_all_volume = all(r.is_volume() for r in model_input)
+            except Exception:
+                is_all_volume = False
+            try:
+                is_all_image = all(
+                    r.is_image()
+                    if hasattr(r, "is_image")
+                    else getattr(r, "mimetype", "").startswith("image/")
+                    for r in model_input
+                )
+            except Exception:
+                is_all_image = False
 
         _LOGGER.debug(
             "Parsing prediction mode: '%s' | is_all_image=%s | is_all_volume=%s",
@@ -243,10 +250,10 @@ class PredictionRouter:
         )
 
         if mode_str == PredictionMode.DEFAULT.value:
-            if is_all_image:
-                mode_str = PredictionMode.IMAGE.value
-            elif is_all_volume:
+            if is_all_volume:
                 mode_str = PredictionMode.VOLUME.value
+            elif is_all_image:
+                mode_str = PredictionMode.IMAGE.value
         try:
             return PredictionMode(mode_str)
         except ValueError:
