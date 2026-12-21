@@ -16,6 +16,7 @@ from mlflow.models.model import Model
 from mlflow.pyfunc.backend import _MODEL_DIR_NAME
 from mlflow.utils.environment import _REQUIREMENTS_FILE_NAME, _get_requirements_from_file
 from mlflow.version import VERSION as MLFLOW_VERSION
+from packaging.specifiers import SpecifierSet
 
 from datamint.configs import DEFAULT_DEPLOY_MODEL_ALIAS
 
@@ -33,6 +34,7 @@ _PODMAN_CLI_NOT_FOUND_MSG = (
 _LINKED_MODELS_DIRNAME = "linked_models"
 
 _PYTORCH_BASE_IMAGES = {
+    '2.11.0': '2.11.0-cuda13.0-cudnn9-runtime',
     '2.10.0': '2.10.0-cuda13.0-cudnn9-runtime',
     '2.9.1': '2.9.1-cuda13.0-cudnn9-runtime',
     '2.9.0': '2.9.0-cuda12.8-cudnn9-runtime',
@@ -47,6 +49,15 @@ _PYTORCH_BASE_IMAGES = {
 _PYTORCH_BASE_IMAGES = {k: f"pytorch/pytorch:{v}" for k, v in _PYTORCH_BASE_IMAGES.items()}
 
 _DEFAULT_PYTHON_IMAGE = 'python:3.12-slim'
+
+_CONTAINER_MARKER_ENV = {
+    'sys_platform': 'linux',
+    'os_name': 'posix',
+    'platform_system': 'Linux',
+    'platform_machine': 'x86_64',
+    'python_version': '3.11',
+    'python_full_version': '3.11.0',
+}
 
 
 def _download_model(model_uri: str, dst_path: str) -> str:
@@ -70,25 +81,46 @@ def _load_model_requirements(model_dir: Path) -> list:
     return _get_requirements_from_file(requirements_path)
 
 
+def _normalize_torch_specifier(specifier: SpecifierSet) -> SpecifierSet:
+    """Strip PEP 440 local version suffixes (e.g. ``+cu124``) before matching base image tags."""
+    parts = [f"{spec.operator}{spec.version.split('+', 1)[0]}" for spec in specifier]
+    return SpecifierSet(",".join(parts))
+
+
 def _select_base_image(requirements: list, with_gpu: bool) -> str:
     """Pick a base container image: plain Python, or a matching PyTorch/CUDA image. """
     if not with_gpu:
         return _DEFAULT_PYTHON_IMAGE
 
+    found_torch = False
+    valid_versions: set[str] = set()
+    unmatched_specifiers: list[str] = []
+
     for req in requirements:
-        if req.name == 'torch' and '+cpu' not in str(req):
-            valid_versions = [v for v in _PYTORCH_BASE_IMAGES.keys() if v in req.specifier]
-            if len(valid_versions) == 0:
-                logger.warning(f"No valid PyTorch version found in requirements: {req.specifier}.")
-                return _DEFAULT_PYTHON_IMAGE
-            
-            logger.info(f"Found valid PyTorch versions: {valid_versions}")
-            pytorch_version = sorted(valid_versions, key=lambda v: tuple(map(int, v.split('.'))))[-1]
-            logger.info(f"Using PyTorch version: {pytorch_version}")
-            return _PYTORCH_BASE_IMAGES[pytorch_version]
+        if req.name.lower() != 'torch' or '+cpu' in str(req):
+            continue
+        if req.marker is not None and not req.marker.evaluate(_CONTAINER_MARKER_ENV):
+            continue
+        found_torch = True
+        normalized_spec = _normalize_torch_specifier(req.specifier)
+        matched = [v for v in _PYTORCH_BASE_IMAGES.keys() if v in normalized_spec]
+        if matched:
+            valid_versions.update(matched)
+        else:
+            unmatched_specifiers.append(str(req.specifier))
+
+    if valid_versions:
+        sorted_versions = sorted(valid_versions, key=lambda v: tuple(map(int, v.split('.'))))
+        logger.info(f"Found valid PyTorch versions: {sorted_versions}")
+        pytorch_version = sorted_versions[-1]
+        logger.info(f"Using PyTorch version: {pytorch_version}")
+        return _PYTORCH_BASE_IMAGES[pytorch_version]
+
+    if found_torch:
+        logger.warning(f"No valid PyTorch version found in requirements: {', '.join(unmatched_specifiers)}.")
     else:
         logger.info("No PyTorch dependency found in requirements. Using default Python image.")
-        return _DEFAULT_PYTHON_IMAGE
+    return _DEFAULT_PYTHON_IMAGE
 
 
 def _write_dockerignore(output_dir: str) -> None:
@@ -180,6 +212,7 @@ def _generate_dockerfile(model_uri: str, output_dir: str, with_gpu: bool) -> Mod
         ),
         nvidia_env_vars=nvidia_env_vars,
         mlflow_version=MLFLOW_VERSION,
+        models_workers=1 if with_gpu else 4,
     )
 
     datamint_config = mlflow_model.flavors.get('datamint', {})
@@ -188,7 +221,12 @@ def _generate_dockerfile(model_uri: str, output_dir: str, with_gpu: bool) -> Mod
         modes = datamint_config.get('supported_modes', [])
         modes_str = ",".join(modes) if isinstance(modes, list) else str(modes)
         settings = datamint_config.get('model_settings', {})
-        need_gpu = str(settings.get('need_gpu', with_gpu)).lower()
+        if not with_gpu and settings.get('need_gpu', False):
+            logger.warning(
+                "Model declares need_gpu=True in model_settings, "
+                "but image is being built with with_gpu=False."
+            )
+        need_gpu = str(bool(with_gpu)).lower()
 
         dockerfile += (
             f'\nLABEL datamint.task_type="{task_type}" \\\n'

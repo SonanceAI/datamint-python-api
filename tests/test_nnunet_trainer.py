@@ -137,3 +137,46 @@ def test_fit_calls_pipeline_steps_in_order(trainer):
          patch.object(trainer, '_start_mlflow_run'):
         trainer.fit()
     assert order == ['id', 'env', 'fp', 'pre', 'train', 'pred', 'deploy', 'register', 'imp']
+
+
+def test_build_deploy_adapter_sets_need_gpu_and_torch_requirement(trainer, tmp_path):
+    from datamint.lightning.trainers.specialized.nnunet.inference_model import NNUNetInferenceModel
+    from datamint.mlflow.flavors.model import ModelSettings
+
+    assert NNUNetInferenceModel(class_map={1: 'liver'}).settings.need_gpu is True
+    assert NNUNetInferenceModel(
+        class_map={1: 'liver'},
+        settings=ModelSettings(need_gpu=False),
+    ).settings.need_gpu is False
+
+    out_base = tmp_path / 'results' / 'Dataset001_CTLiver' / 'model'
+    fold_dir = out_base / 'fold_0'
+    fold_dir.mkdir(parents=True)
+    (out_base / 'plans.json').write_text('{}')
+    (out_base / 'dataset.json').write_text('{"labels": {"background": 0, "liver": 1}}')
+    (fold_dir / 'checkpoint_final.pth').write_bytes(b'ckpt')
+
+    bridge = MagicMock(
+        output_folder_base=str(out_base),
+        output_folder=str(fold_dir),
+        fold=0,
+    )
+
+    def fake_version(pkg: str) -> str:
+        if pkg == 'nnunetv2':
+            return '2.5.1'
+        if pkg == 'torch':
+            return '2.6.0+cu124'
+        raise KeyError(pkg)
+
+    with patch('importlib.metadata.version', side_effect=fake_version), \
+         patch.object(trainer, '_build_annotation_specs', return_value=None), \
+         patch('datamint.mlflow.flavors.datamint_flavor.log_model') as mock_log:
+        trainer._build_deploy_adapter(dataset_id=1, bridge=bridge)
+
+    mock_log.assert_called_once()
+    kwargs = mock_log.call_args.kwargs
+    assert kwargs['datamint_model'].settings.need_gpu is True
+    assert kwargs['extra_pip_requirements'] == ['nnunetv2==2.5.1', 'torch==2.6.0']
+    assert kwargs['bundle_datamint_wheel'] is False
+

@@ -38,7 +38,7 @@ COPY linked_models/ /opt/mlflow/linked_models/
 COPY serve.py /opt/mlflow/serve.py
 
 ENV MLFLOW_DISABLE_ENV_CREATION=True
-ENV MLFLOW_MODELS_WORKERS=4
+ENV MLFLOW_MODELS_WORKERS={models_workers}
 ENV DATAMINT_INFERENCE_OFFLINE=1 \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \

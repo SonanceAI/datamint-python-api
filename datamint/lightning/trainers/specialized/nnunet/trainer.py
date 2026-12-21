@@ -587,18 +587,28 @@ class NNUNetTrainer(BaseTrainer):
             ).get('labels', {})
             class_map: dict[int, str] = {v: k for k, v in labels.items() if v != 0}
 
+            from datamint.mlflow.flavors.model import ModelSettings
+
             folds = ('all',) if self.fold == 'all' else (bridge.fold,)
             adapter = NNUNetInferenceModel(
                 class_map=class_map,
                 configuration=self.configuration,
                 folds=folds,
+                settings=ModelSettings(need_gpu=True),
             )
             import importlib.metadata as _imeta
             _nnunet_ver = _imeta.version('nnunetv2')
+            extra_pip_requirements = [f'nnunetv2=={_nnunet_ver}']
+            try:
+                _torch_ver = _imeta.version('torch').split('+', 1)[0]
+                extra_pip_requirements.append(f'torch=={_torch_ver}')
+            except _imeta.PackageNotFoundError:
+                pass
             _datamint_flavor.log_model(
                 datamint_model=adapter,
                 name='nnunet_model',
                 artifacts={'nnunet_bundle': str(bundle)},
-                extra_pip_requirements=[f'nnunetv2=={_nnunet_ver}'],
+                extra_pip_requirements=extra_pip_requirements,
                 annotation_specs=self._build_annotation_specs(),
+                bundle_datamint_wheel=self.bundle_datamint_wheel,
             )

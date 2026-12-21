@@ -8,7 +8,7 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 
-from datamint.mlflow.flavors.model import BaseDatamintModel
+from datamint.mlflow.flavors.model import BaseDatamintModel, ModelSettings
 from datamint.mlflow.flavors.task_type import TaskType
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,8 +43,10 @@ class NNUNetInferenceModel(BaseDatamintModel):
         configuration: str = '3d_fullres',
         folds: tuple[int, ...] = (0,),
         checkpoint_name: str = 'checkpoint_final.pth',
-        settings=None,
+        settings: ModelSettings | dict | None = None,
     ) -> None:
+        if settings is None:
+            settings = ModelSettings(need_gpu=True)
         super().__init__(settings=settings)
         self.class_map = class_map
         self.configuration = configuration
