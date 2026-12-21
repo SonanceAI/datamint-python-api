@@ -13,7 +13,7 @@ from datamint.mlflow.flavors.model import BaseDatamintModel, ModelSettings
 from datamint.mlflow.flavors.task_type import TaskType
 
 _LOGGER = logging.getLogger(__name__)
-
+_LOGGER.info(f'importing NNUNetInferenceModel...')
 
 class NNUNetInferenceModel(BaseDatamintModel):
     """MLflow deploy adapter that runs nnUNet inference on Datamint resources.
@@ -82,6 +82,7 @@ class NNUNetInferenceModel(BaseDatamintModel):
         ``patch('nnunetv2.inference.predict_from_raw_data.nnUNetPredictor')``
         works correctly in tests.
         """
+        _LOGGER.info('loading model context...')
         t0 = time.perf_counter()
         artifact_keys = list(context.artifacts.keys()) if context and getattr(context, 'artifacts', None) else []
         model_config = getattr(context, 'model_config', None) if context else None
@@ -292,7 +293,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
             ``list[list[VolumeSegmentation]]`` — one inner list per resource,
             containing the annotations produced for that resource.
         """
-        t0 = time.perf_counter()
         _LOGGER.info(
             "[NNUNetInferenceModel.predict_volume] Starting | num_resources=%d | "
             "device=%r | predictor_loaded=%s | kwargs=%r",
@@ -378,9 +378,8 @@ class NNUNetInferenceModel(BaseDatamintModel):
                 results.append([ann])
 
         _LOGGER.info(
-            "[NNUNetInferenceModel.predict_volume] Completed | results_count=%d | total_time=%.2fs",
+            "[NNUNetInferenceModel.predict_volume] Completed | results_count=%d",
             len(results),
-            time.perf_counter() - t0,
         )
         return results
 
@@ -392,3 +391,5 @@ class NNUNetInferenceModel(BaseDatamintModel):
             kwargs,
         )
         return self.predict_volume(model_input, **kwargs)
+
+_LOGGER.info('NNUNetInferenceModel imported.')

@@ -215,7 +215,7 @@ class PredictionRouter:
             len(model_input), params, mode.value,
         )
         handler, spec = self._get_handler(mode)
-        _LOGGER.info("Routing to '%s' mode for %d resources", mode.value, len(model_input))
+        _LOGGER.info(f"Routing to '%s' mode of {handler=} for %d resources", mode.value, len(model_input))
         mode_kw, common_kw = self._split_params(params, spec)
         result = handler(model_input, **mode_kw, **common_kw)
         return self._post_process(result, params)
@@ -282,6 +282,7 @@ class PredictionRouter:
     def _split_params(
         self, params: dict[str, Any], spec: ModeSpec
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        _LOGGER.info(f'splitting params {params.keys()}')
         mode_kw: dict[str, Any] = {}
         common_kw: dict[str, Any] = {}
         spec_keys = set(spec.param_keys)
