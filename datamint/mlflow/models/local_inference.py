@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
-from datamint.entities.annotations.annotation import Annotation
+from datamint.entities.annotations import Annotation, annotation_from_dict
 from datamint.entities.resource import LocalResource
 
 if TYPE_CHECKING:
@@ -88,7 +88,7 @@ def predict_local(
 
     annotations: list[Annotation] = []
     for annot_json in predictions[0]:
-        annot = Annotation.model_validate(annot_json)
+        annot = annotation_from_dict(annot_json)
         if annot.resource_id and resource.id and annot.resource_id != resource.id:
             raise ValueError(
                 f"Annotation resource_id {annot.resource_id!r} does not match "

@@ -246,19 +246,18 @@ class InferenceJob(BaseEntity):
         api.wait(self, on_status=_sync_self, poll_interval=poll_interval, timeout=timeout)
         return self
 
-    def get_pod_logs(self, *, tag: str = DEFAULT_DEPLOY_MODEL_ALIAS, tail: int = 200) -> ModelPodLogs:
+    def get_pod_logs(self, *, tag: str | None = None, tail: int = 200) -> ModelPodLogs:
         """Fetch recent logs from the pod serving this job's model.
 
         Convenience for :meth:`PodLogsApi.get_logs` using this job's
         ``model_name``. Useful for debugging failed inference jobs —
         the serving pod's logs often contain the model-side error.
 
-        *tag* defaults to :data:`DEFAULT_DEPLOY_MODEL_ALIAS` regardless of
-        what alias the job was actually submitted with. Pass *tag*
-        explicitly if the job used a different alias.
+        When *tag* is omitted, the server defaults to the highest deployed
+        version. Pass *tag* explicitly if the job used a specific alias.
 
         Args:
-            tag: Image tag of the model pod (e.g. ``'champion'``, ``'latest'``).
+            tag: Optional image tag of the model pod (e.g. ``'champion'``).
             tail: Maximum number of log lines to return (server-enforced max 5000).
 
         Returns:

@@ -35,8 +35,10 @@ class DatamintLightningModule(L.LightningModule, BaseDatamintModel):
     and :class:`~datamint.mlflow.flavors.model.BaseDatamintModel`.
     """
 
-    def __init__(self, settings: ModelSettings | None = None,
+    def __init__(self, settings: ModelSettings | dict[str, Any] | None = None,
                  transform: A.BasicTransform | A.BaseCompose | None = None) -> None:
+        if settings is None:
+            settings = ModelSettings(need_gpu=True)
         L.LightningModule.__init__(self)
         BaseDatamintModel.__init__(self, settings=settings)
         self._log_sample_metrics: bool = False

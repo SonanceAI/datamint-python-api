@@ -15,6 +15,8 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 from typing_extensions import override
 
+from datamint.mlflow.flavors.model import ModelSettings
+
 from ..segmentation_module import SegmentationModule
 
 
@@ -189,6 +191,7 @@ class TransUNetModule(SegmentationModule):
         variant: str = 'R50-ViT-B_16',
         pretrained: bool = True,
         transform: A.BasicTransform | A.BaseCompose | None = None,
+        settings: ModelSettings | dict[str, Any] | None = None,
     ) -> None:
         if metrics_factories is None:
             metrics_factories = {}
@@ -205,7 +208,9 @@ class TransUNetModule(SegmentationModule):
             loss_fn=loss_fn,
             metrics_factories=metrics_factories,
             class_names=class_names,
+            image_size=image_size,
             lr=lr,
+            settings=settings,
         )
 
         self.model = _TransUNetModel(

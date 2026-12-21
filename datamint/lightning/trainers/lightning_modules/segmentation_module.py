@@ -13,6 +13,7 @@ from albumentations.pytorch import ToTensorV2
 from torch import Tensor, nn
 from torchmetrics import MetricCollection
 
+from datamint.mlflow.flavors.model import ModelSettings
 from datamint.mlflow.flavors.task_type import TaskType
 
 from .base import DatamintLightningModule
@@ -41,15 +42,17 @@ class SegmentationModule(DatamintLightningModule):
         loss_fn: nn.Module | None = None,
         metrics_factories: dict[str, Callable[[], Any]] | None = None,
         class_names: list[str] | None = None,
-        # image_size: tuple[int, int],
+        image_size: tuple[int, int] | None = None,
         transform: A.BasicTransform | A.BaseCompose | None = None,
         lr: float = 1e-4,
+        settings: ModelSettings | dict[str, Any] | None = None,
     ) -> None:
         if metrics_factories is None:
             metrics_factories = {}
-        super().__init__(transform=transform)
-        self.save_hyperparameters(ignore=['loss_fn', 'metrics_factories', 'transform'])
+        super().__init__(settings=settings, transform=transform)
+        self.save_hyperparameters(ignore=['loss_fn', 'metrics_factories', 'transform', 'settings'])
         self.class_names = class_names
+        self.image_size = image_size
 
         self.criterion = loss_fn
 
@@ -212,17 +215,26 @@ class SegmentationModule(DatamintLightningModule):
         from datamint.entities.annotations import ImageSegmentation
         from datamint.utils.uncertainty import segmentation_uncertainty
 
-        device = self.inference_device
+        transform = self.transform
+        if transform is None:
+            transforms: list[A.BasicTransform] = []
+            if self.image_size is not None:
+                transforms.append(A.Resize(*self.image_size))
+            transforms.extend([
+                A.ToRGB(),
+                A.Normalize(),
+                ToTensorV2(),
+            ])
+            transform = A.Compose(transforms)
+
+        device = self.device
         self.eval()
         all_preds: list[list] = []
         with torch.inference_mode():
             for res in model_input:
                 image = np.array(res.fetch_file_data(auto_convert=True, use_cache=True))
                 oh, ow = image.shape[:2]
-                if self.transform:
-                    tensor = self.transform(image=image)['image'].to(device)
-                else:
-                    tensor = ToTensorV2()(image=image)['image'].to(device)
+                tensor = transform(image=image)['image'].to(device)
                 logits = self(tensor.unsqueeze(0))
                 # Per-sample confidence
                 probs = torch.sigmoid(logits)

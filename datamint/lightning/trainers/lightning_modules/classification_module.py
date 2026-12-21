@@ -14,6 +14,7 @@ from torch import Tensor, nn
 from torchmetrics import MetricCollection
 
 from datamint.entities.annotations import CategoryAnnotation
+from datamint.mlflow.flavors.model import ModelSettings
 from datamint.mlflow.flavors.task_type import TaskType
 
 from .base import DatamintLightningModule
@@ -45,9 +46,10 @@ class ClassificationModule(DatamintLightningModule):
         lr: float = 1e-4,
         pretrained: bool = True,
         transform: A.BasicTransform | A.BaseCompose | None = None,
+        settings: ModelSettings | dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(transform=transform)
-        self.save_hyperparameters(ignore=['loss_fn', 'metrics_factories'])
+        super().__init__(settings=settings, transform=transform)
+        self.save_hyperparameters(ignore=['loss_fn', 'metrics_factories', 'settings'])
         self.class_names = class_names
         self.image_size = image_size
 
@@ -189,7 +191,7 @@ class ClassificationModule(DatamintLightningModule):
                 ToTensorV2(),
             ])
             transform = A.Compose(transforms)
-        device = self.inference_device
+        device = self.device
         self.eval()
         all_preds: list[list] = []
         with torch.inference_mode():

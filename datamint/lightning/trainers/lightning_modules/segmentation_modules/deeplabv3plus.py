@@ -9,6 +9,8 @@ import segmentation_models_pytorch as smp
 from torch import Tensor, nn
 from typing_extensions import override
 
+from datamint.mlflow.flavors.model import ModelSettings
+
 from .smp_module import SMPSegmentationModule
 
 
@@ -44,6 +46,7 @@ class DeepLabV3PlusModule(SMPSegmentationModule):
         encoder_weights: str | None = 'imagenet',
         decoder_atrous_rates: tuple[int, int, int] = (12, 24, 36),
         transform: A.BasicTransform | A.BaseCompose | None = None,
+        settings: ModelSettings | dict[str, Any] | None = None,
     ) -> None:
         if metrics_factories is None:
             metrics_factories = {}
@@ -58,7 +61,9 @@ class DeepLabV3PlusModule(SMPSegmentationModule):
             loss_fn=loss_fn,
             metrics_factories=metrics_factories,
             class_names=class_names,
+            image_size=image_size,
             lr=lr,
+            settings=settings,
         )
 
         self.model = smp.DeepLabV3Plus(

@@ -462,6 +462,7 @@ class UNETRPPModule(SegmentationModule):
         patch_crop_size: tuple[int, int, int] = (128, 128, 128),
         sw_overlap: float = 0.5,
         transform: A.BasicTransform | A.BaseCompose | None = None,
+        settings: Any = None,
     ) -> None:
         
         if metrics_factories is None:
@@ -480,6 +481,7 @@ class UNETRPPModule(SegmentationModule):
             class_names=class_names,
             lr=lr,
             transform=transform,
+            settings=settings,
         )
 
         self.model = _UNETRPPModel(

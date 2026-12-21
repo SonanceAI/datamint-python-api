@@ -52,7 +52,7 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
             path += f'/{add_path.strip("/")}'
         return path
 
-    def _raise_if_not_found(self, e: Exception, model_name: str, tag: str) -> None:
+    def _raise_if_not_found(self, e: Exception, model_name: str, tag: str | None) -> None:
         """Re-raise as :class:`ItemNotFoundError` if *e* stems from a 404 response.
 
         ``BaseApi._make_request`` converts 404s into ``ValidationError`` or a
@@ -60,14 +60,15 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
         body, so this helper normalizes both cases. Errors that do not stem
         from a 404 are left untouched (the caller re-raises them as-is).
         """
+        err_params: dict[str, Any] = {'model_name': model_name}
+        if tag is not None:
+            err_params['tag'] = tag
         if isinstance(e, ItemNotFoundError):
-            raise ItemNotFoundError(
-                'pod-logs', {'model_name': model_name, 'tag': tag}) from e
+            raise ItemNotFoundError('pod-logs', err_params) from e
         if isinstance(e, ValidationError):
             cause = e.__cause__
             if isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code == 404:
-                raise ItemNotFoundError(
-                    'pod-logs', {'model_name': model_name, 'tag': tag}) from e
+                raise ItemNotFoundError('pod-logs', err_params) from e
 
     # ------------------------------------------------------------------
     # Endpoints
@@ -76,14 +77,15 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
     def get_logs(self,
                  model_name: str,
                  *,
-                 tag: str = 'champion',
+                 tag: str | None = None,
                  tail: int = 200,
                  since: str | None = None) -> ModelPodLogs:
         """Fetch recent logs from the pod serving *model_name*.
 
         Args:
             model_name: Name of the registered (deployed) model.
-            tag: Image tag of the model pod (e.g. ``'champion'``, ``'challenger'``).
+            tag: Optional image tag of the model pod (e.g. ``'champion'``).
+                When omitted, the server defaults to the highest deployed version.
             tail: Maximum number of log lines to return (server-enforced max 5000).
             since: Only return logs after this ISO-8601 timestamp.
 
@@ -93,7 +95,9 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
         Raises:
             ItemNotFoundError: If no pod exists for the given model/tag.
         """
-        params: dict[str, Any] = {'tag': tag, 'tail': tail}
+        params: dict[str, Any] = {'tail': tail}
+        if tag is not None:
+            params['tag'] = tag
         if since is not None:
             params['since'] = since
         try:
@@ -106,7 +110,7 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
     def list_pods(self,
                   model_name: str,
                   *,
-                  tag: str = 'champion') -> list[PodSummary]:
+                  tag: str | None = None) -> list[PodSummary]:
         """List the running and stopped pods serving *model_name*.
 
         Useful to disambiguate between multiple pods (e.g. champion and
@@ -114,14 +118,16 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
 
         Args:
             model_name: Name of the registered (deployed) model.
-            tag: Image tag of the model pods.
+            tag: Optional image tag of the model pods. When omitted, the server
+                defaults to the highest deployed version.
 
         Returns:
             A list of :class:`PodSummary` describing each pod.
         """
+        params = {'tag': tag} if tag is not None else None
         try:
             response = self._make_request(
-                'GET', self._pod_path(model_name, 'pods'), params={'tag': tag})
+                'GET', self._pod_path(model_name, 'pods'), params=params)
         except (ItemNotFoundError, ValidationError) as e:
             self._raise_if_not_found(e, model_name, tag)
             raise
@@ -130,7 +136,7 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
     def stream_logs(self,
                     model_name: str,
                     *,
-                    tag: str = 'champion',
+                    tag: str | None = None,
                     interval: float = 2.0) -> Generator[str, None, None]:
         """Stream new log lines from the serving pod via Server-Sent Events.
 
@@ -139,7 +145,8 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
 
         Args:
             model_name: Name of the registered (deployed) model.
-            tag: Image tag of the model pod.
+            tag: Optional image tag of the model pod. When omitted, the server
+                defaults to the highest deployed version.
             interval: Seconds between server-side log polls (0.5 to 10.0).
 
         Yields:
@@ -149,7 +156,9 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
             ItemNotFoundError: If no pod exists for the given model/tag.
             httpx.HTTPStatusError: If the server returns another error status.
         """
-        params: dict[str, Any] = {'tag': tag, 'interval': interval}
+        params: dict[str, Any] = {'interval': interval}
+        if tag is not None:
+            params['tag'] = tag
         try:
             with self._stream_request('GET', self._pod_path(model_name, 'stream'), params=params) as resp:
                 # Standard SSE framing carries the event name on ``event:`` lines;
