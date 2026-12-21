@@ -34,6 +34,13 @@ _PODMAN_CLI_NOT_FOUND_MSG = (
 _LINKED_MODELS_DIRNAME = "linked_models"
 
 _PYTORCH_BASE_IMAGES = {
+    '2.16.0': '2.16.0-cuda13.5-cudnn9-runtime',
+    '2.15.0': '2.15.0-cuda13.4-cudnn9-runtime',
+    '2.14.1': '2.14.1-cuda13.2-cudnn9-runtime',
+    '2.14.0': '2.14.0-cuda13.2-cudnn9-runtime',
+    '2.13.0': '2.13.0-cuda13.2-cudnn9-runtime',
+    '2.12.1': '2.12.1-cuda13.2-cudnn9-runtime',
+    '2.12.0': '2.12.0-cuda13.2-cudnn9-runtime',
     '2.11.0': '2.11.0-cuda13.0-cudnn9-runtime',
     '2.10.0': '2.10.0-cuda13.0-cudnn9-runtime',
     '2.9.1': '2.9.1-cuda13.0-cudnn9-runtime',
