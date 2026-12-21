@@ -28,6 +28,42 @@ logger = logging.getLogger(__name__)
 _TERMINAL_STATUSES = frozenset({'completed', 'failed', 'cancelled', 'error'})
 
 
+def _sync_job_from(target: InferenceJob, source: InferenceJob) -> None:
+    """Copy validated fields from *source* onto *target* in-place."""
+    for field_name in type(target).model_fields:
+        setattr(target, field_name, getattr(source, field_name))
+
+
+def _apply_event_to_job(job: InferenceJob, event: dict[str, Any]) -> None:
+    """Apply a partial SSE event dict to *job* in-place, running Pydantic validators."""
+    normalized = dict(event)
+    if 'job_id' in normalized and 'id' not in normalized:
+        normalized['id'] = normalized.pop('job_id')
+
+    fields = type(job).model_fields
+    relevant = {k: v for k, v in normalized.items() if k in fields}
+    if not relevant:
+        return
+
+    merged = {**job.model_dump(), **relevant}
+    try:
+        validated = type(job).model_validate(merged)
+    except Exception:
+        base = job.model_dump()
+        for key, value in relevant.items():
+            try:
+                candidate = type(job).model_validate({**base, key: value})
+                coerced = getattr(candidate, key)
+                setattr(job, key, coerced)
+                base[key] = coerced
+            except Exception:
+                pass
+        return
+
+    for key in relevant:
+        setattr(job, key, getattr(validated, key))
+
+
 class InferenceApi(EntityBaseApi[InferenceJob]):
     """API handler for model inference endpoints.
 
@@ -289,37 +325,50 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             if deadline is not None and time.monotonic() >= deadline:
                 raise JobTimeoutError(f"Inference job {job_id} did not finish within {timeout}s")
 
-        def _notify(event: dict) -> None:
-            if on_status is None:
-                return
+        def _sync_and_notify_snapshot(snapshot: InferenceJob) -> None:
             if isinstance(job, InferenceJob):
-                # SSE events are partial updates — apply known fields in-place
-                for key, value in event.items():
-                    try:
-                        setattr(job, key, value)
-                    except Exception:
-                        pass
-                on_status(job)
-            else:
+                _sync_job_from(job, snapshot)
+                if on_status is not None:
+                    on_status(job)
+            elif on_status is not None:
+                on_status(snapshot)
+
+        def _notify_event(event: dict) -> None:
+            if isinstance(job, InferenceJob):
+                _apply_event_to_job(job, event)
+                if on_status is not None:
+                    on_status(job)
+            elif on_status is not None:
                 on_status(self.get_status(job_id))
 
         # --- Try SSE stream first ---
+        sse_stream = self.stream_status(job_id)
         try:
-            for event in self.stream_status(job_id):
+            while True:
+                try:
+                    event = next(sse_stream)
+                except StopIteration:
+                    break
+                except Exception as e:
+                    logger.warning(f"SSE stream ended or failed ({e}); falling back to polling")
+                    break
+
                 _check_timeout()
-                _notify(event)
-                if event.get('status', '').lower() in _TERMINAL_STATUSES:
+                status_lower = (event.get('status') or '').lower()
+                if status_lower in _TERMINAL_STATUSES:
+                    final_job = self.get_status(job_id)
+                    _sync_and_notify_snapshot(final_job)
                     return
-        except Exception as e:
-            logger.warning(f"SSE stream ended or failed ({e}); falling back to polling")
+                _notify_event(event)
+        finally:
+            sse_stream.close()
 
         # --- Polling fallback ---
         while True:
             _check_timeout()
             current_job = self.get_status(job_id)
-            if on_status is not None:
-                on_status(current_job)
-            if current_job.status.lower() in _TERMINAL_STATUSES:
+            _sync_and_notify_snapshot(current_job)
+            if (current_job.status or '').lower() in _TERMINAL_STATUSES:
                 return
             time.sleep(poll_interval)
 

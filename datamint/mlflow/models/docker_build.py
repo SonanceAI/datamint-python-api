@@ -16,6 +16,7 @@ from mlflow.models.model import Model
 from mlflow.pyfunc.backend import _MODEL_DIR_NAME
 from mlflow.utils.environment import _REQUIREMENTS_FILE_NAME, _get_requirements_from_file
 from mlflow.version import VERSION as MLFLOW_VERSION
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
 
 from datamint.configs import DEFAULT_DEPLOY_MODEL_ALIAS
@@ -130,6 +131,46 @@ def _select_base_image(requirements: list, with_gpu: bool) -> str:
     return _DEFAULT_PYTHON_IMAGE
 
 
+_PYTORCH_LOCAL_VERSION_PACKAGES = frozenset({'torch', 'torchvision', 'torchaudio'})
+
+
+def _sanitize_requirements_file(model_dir: Path) -> None:
+    """Strip PEP 440 local version suffixes (e.g. ``+cu124``, ``+cpu``) from PyTorch pins.
+
+    PyPI forbids local version identifiers and the PyTorch CPU index does not host
+    ``+cuXXX`` wheels, so leaving local suffixes in ``requirements.txt`` causes
+    ``pip install`` inside the container build to fail.
+    """
+    requirements_path = model_dir / _REQUIREMENTS_FILE_NAME
+    if not requirements_path.exists():
+        return
+
+    updated_lines: list[str] = []
+    changed = False
+    for raw_line in requirements_path.read_text().splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(('#', '-')):
+            updated_lines.append(raw_line)
+            continue
+        try:
+            req = Requirement(stripped)
+        except InvalidRequirement:
+            updated_lines.append(raw_line)
+            continue
+        if (
+            req.name.lower() in _PYTORCH_LOCAL_VERSION_PACKAGES
+            and any('+' in spec.version for spec in req.specifier)
+        ):
+            req.specifier = _normalize_torch_specifier(req.specifier)
+            updated_lines.append(str(req))
+            changed = True
+        else:
+            updated_lines.append(raw_line)
+
+    if changed:
+        requirements_path.write_text("\n".join(updated_lines) + "\n")
+
+
 def _write_dockerignore(output_dir: str) -> None:
     """Write a .dockerignore file to minimize the podman build context."""
     dockerignore_content = "\n".join([
@@ -172,6 +213,7 @@ def _generate_dockerfile(model_uri: str, output_dir: str, with_gpu: bool) -> Mod
     requirements = _load_model_requirements(downloaded_path)
     base_image = _select_base_image(requirements, with_gpu=with_gpu)
     logger.info(f"Using base image: {base_image}")
+    _sanitize_requirements_file(downloaded_path)
 
     (Path(output_dir) / _LINKED_MODELS_DIRNAME).mkdir(parents=True, exist_ok=True)
     _write_dockerignore(output_dir)

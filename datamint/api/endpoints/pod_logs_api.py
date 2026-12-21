@@ -157,12 +157,19 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
                 # both are honored (the payload value takes precedence).
                 sse_event_name: str | None = None
                 for line in resp.iter_lines():
+                    if line == '':
+                        sse_event_name = None
+                        continue
                     if line.startswith('event:'):
                         sse_event_name = line[len('event:'):].strip()
                         continue
                     if not line.startswith('data:'):
                         continue
                     payload = line[len('data:'):].strip()
+                    current_event_name = sse_event_name
+                    sse_event_name = None
+                    if current_event_name == _STREAM_END_EVENT:
+                        return
                     if not payload:
                         continue
                     try:
@@ -175,7 +182,7 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
                         # Non-object JSON payload: treat it as a log line
                         yield str(event)
                         continue
-                    event_name = event.get('event', sse_event_name)
+                    event_name = event.get('event', current_event_name)
                     if event_name == _STREAM_END_EVENT:
                         return
                     log_line = event.get('line', event.get('log'))

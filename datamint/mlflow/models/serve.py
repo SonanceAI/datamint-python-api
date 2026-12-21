@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-MLflow model serving script with MLServer command patching.
+MLflow model serving entrypoint script.
 """
 
-import os
-from mlflow.models import container as C
-from mlflow.pyfunc import mlserver
 import logging
+import os
+
+from mlflow.models import container as C
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,24 +77,6 @@ def _configure_gpu_device():
         _LOGGER.info("Running on device: %s", device)
 
 
-def _patch_get_cmd():
-    """Patch mlserver.get_cmd to print the command before returning it and fix a bug in mlflow"""
-    original_get_cmd = mlserver.get_cmd
-
-    def patched_get_cmd(*args, **kwargs):
-        cmd, env_vars = original_get_cmd(*args, **kwargs)
-
-        for key, value in env_vars.items():
-            if isinstance(value, (int, float, bool)):
-                env_vars[key] = str(value)
-
-        _LOGGER.info(f'MLServer command: {cmd}')
-        _LOGGER.info(f'MLServer environment variables: {env_vars}')
-        return cmd, env_vars
-
-    mlserver.get_cmd = patched_get_cmd
-
-
 def _configure_offline_env():
     """Ensure inference pods run with offline fail-fast environment variables set."""
     defaults = {
@@ -109,7 +91,6 @@ def _configure_offline_env():
 
 def main():
     _configure_offline_env()
-    _patch_get_cmd()
     _configure_gpu_device()
     C._serve('local')
 

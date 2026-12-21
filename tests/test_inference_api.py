@@ -78,3 +78,45 @@ def test_inference_api_get_status_and_stream_status(
 
     assert job.id == api_ids.resource_id
     assert events == [{"status": "completed"}]
+
+
+def test_inference_wait_updates_job_in_place_and_fetches_final_predictions(
+    api_config: ApiConfig,
+    api_ids,
+    make_client,
+    decoded_path,
+) -> None:
+    from datamint.entities.inferencejob import InferenceJob
+
+    sse_body = (
+        b'data: {"status": "running", "recent_logs": ["loading", "predicting"]}\n\n'
+        b'data: {"status": "completed", "progress_percentage": 100}\n\n'
+    )
+    final_payload = {
+        "job_id": api_ids.resource_id,
+        "status": "completed",
+        "model_name": "my-model",
+        "progress_percentage": 100,
+        "recent_logs": ["loading", "predicting", "done"],
+        "result_data": {"predictions": [[]]},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = decoded_path(request)
+        base = f"/datamint/api/v1/model-inference/status/{api_ids.resource_id}"
+        if request.method == "GET" and path == f"{base}/stream":
+            return httpx.Response(200, content=sse_body)
+        if request.method == "GET" and path == base:
+            return httpx.Response(200, json=final_payload)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    job = InferenceJob(id=api_ids.resource_id, status="pending", model_name="my-model")
+
+    with make_client(handler) as client:
+        inference_api = InferenceApi(api_config, client=client)
+        inference_api.wait(job)
+
+    assert job.status == "completed"
+    assert job.recent_logs == "loading\npredicting\ndone"
+    assert job.predictions == [[]]
+    assert "my-model" in job._repr_html_()

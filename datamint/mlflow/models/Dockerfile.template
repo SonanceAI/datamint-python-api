@@ -30,7 +30,7 @@ RUN pip install --no-cache-dir rich mlflow-skinny=={mlflow_version} flask==3.1.2
 
 # Copy model and install its dependencies (this is the heaviest layer)
 COPY model_dir/ /opt/ml/model
-RUN python -c "from mlflow.models import container as C; C._install_pyfunc_deps('/opt/ml/model', install_mlflow=False, enable_mlserver=False, env_manager='local');"
+RUN python -c "from mlflow.models import container as C; C._install_pyfunc_deps('/opt/ml/model', install_mlflow=False, env_manager='local');"
 
 # Copy linked models and serving entrypoint (lightweight, changes less often than model)
 COPY linked_models/ /opt/mlflow/linked_models/
