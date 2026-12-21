@@ -39,6 +39,10 @@ COPY serve.py /opt/mlflow/serve.py
 
 ENV MLFLOW_DISABLE_ENV_CREATION=True
 ENV MLFLOW_MODELS_WORKERS=4
+ENV DATAMINT_INFERENCE_OFFLINE=1 \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    HF_DATASETS_OFFLINE=1
 #ENV ENABLE_MLSERVER=True
 
 # granting read/write access and conditional execution authority to all child directories

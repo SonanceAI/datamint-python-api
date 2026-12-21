@@ -160,6 +160,40 @@ class ModelNotDeployedError(DatamintException):
         )
 
 
+class OfflineInferenceError(DatamintException):
+    """Raised when an inference model violates offline / LocalResource constraints."""
+
+    def __init__(
+        self,
+        *,
+        violation_type: str,
+        attempted: str,
+        hint: str,
+        caller: str | None = None,
+    ) -> None:
+        self.violation_type = violation_type
+        self.attempted = attempted
+        self.hint = hint
+        self.caller = caller
+        self._logged = False
+        super().__init__(self._format_message())
+
+    def _format_message(self) -> str:
+        parts = [f"[{self.violation_type}] {self.attempted}"]
+        if self.caller:
+            parts.append(f"at {self.caller}")
+        parts.append(f"Hint: {self.hint}")
+        return " — ".join(parts)
+
+
+class LocalResourceAccessError(OfflineInferenceError, AttributeError):
+    """Raised when accessing a Resource-only attribute or method on a LocalResource.
+
+    Subclasses both :class:`OfflineInferenceError` and :class:`AttributeError` so
+    standard ``hasattr()`` and ``getattr(obj, name, default)`` checks keep working safely.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Async job timeouts
 # ---------------------------------------------------------------------------

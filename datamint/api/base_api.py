@@ -330,6 +330,23 @@ class BaseApi:
                 for chunk in response.iter_bytes():
                     process_chunk(chunk)
         """
+        from datamint.exceptions import OfflineInferenceError
+        from datamint.mlflow.flavors.offline_guard import (
+            find_caller_location,
+            is_offline_guard_active,
+        )
+
+        if is_offline_guard_active():
+            raise OfflineInferenceError(
+                violation_type="Datamint API Blocked",
+                attempted=f"BaseApi {method.upper()} {endpoint}",
+                hint=(
+                    "Inference pods have no network access and cannot make Datamint API requests. "
+                    "Do not call API endpoints or Resource server methods inside inference models."
+                ),
+                caller=find_caller_location(),
+            )
+
         self._ensure_client_fresh()
         url = endpoint.lstrip('/')  # Remove leading slash for httpx
 
@@ -385,6 +402,23 @@ class BaseApi:
         Raises:
             httpx.HTTPStatusError: If the request fails
         """
+        from datamint.exceptions import OfflineInferenceError
+        from datamint.mlflow.flavors.offline_guard import (
+            find_caller_location,
+            is_offline_guard_active,
+        )
+
+        if is_offline_guard_active():
+            raise OfflineInferenceError(
+                violation_type="Datamint API Blocked",
+                attempted=f"BaseApi {method.upper()} {endpoint}",
+                hint=(
+                    "Inference pods have no network access and cannot make Datamint API requests. "
+                    "Do not call API endpoints or Resource server methods inside inference models."
+                ),
+                caller=find_caller_location(),
+            )
+
         self._ensure_client_fresh()
         url = endpoint.lstrip('/')  # Remove leading slash for httpx
 
@@ -624,6 +658,23 @@ class BaseApi:
                 async with api._make_request_async('GET', '/data') as response:
                     data = await response.json()
         """
+        from datamint.exceptions import OfflineInferenceError
+        from datamint.mlflow.flavors.offline_guard import (
+            find_caller_location,
+            is_offline_guard_active,
+        )
+
+        if is_offline_guard_active():
+            raise OfflineInferenceError(
+                violation_type="Datamint API Blocked",
+                attempted=f"BaseApi async {method.upper()} {endpoint}",
+                hint=(
+                    "Inference pods have no network access and cannot make Datamint API requests. "
+                    "Do not call API endpoints or Resource server methods inside inference models."
+                ),
+                caller=find_caller_location(),
+            )
+
         if data_factory is not None and 'data' in kwargs:
             raise ValueError("Pass either 'data' or 'data_factory', not both.")
 

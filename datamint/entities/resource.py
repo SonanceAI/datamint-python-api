@@ -810,6 +810,22 @@ class LocalResource(BaseResource):
         if local_filepath is not None:
             local_filepath_str = str(local_filepath)
             if local_filepath_str.startswith(('http://', 'https://')):
+                from datamint.exceptions import OfflineInferenceError
+                from datamint.mlflow.flavors.offline_guard import (
+                    find_caller_location,
+                    is_offline_guard_active,
+                )
+
+                if is_offline_guard_active():
+                    raise OfflineInferenceError(
+                        violation_type="Outbound Network Blocked",
+                        attempted=f"LocalResource(local_filepath={local_filepath_str!r})",
+                        hint=(
+                            "Remote URLs cannot be downloaded in offline inference pods. "
+                            "Pass a local file path or raw_data bytes instead."
+                        ),
+                        caller=find_caller_location(),
+                    )
                 # Download content from URL
                 logger.debug(f"Downloading resource from URL: {local_filepath_str}")
                 try:
@@ -987,6 +1003,22 @@ class LocalResource(BaseResource):
         """
         return f"LocalResource(filepath='{self.local_filepath}', size={self.size_mb}MB)"
 
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            if name in _get_resource_only_members():
+                from datamint.exceptions import LocalResourceAccessError
+                from datamint.mlflow.flavors.offline_guard import find_caller_location
+
+                raise LocalResourceAccessError(
+                    violation_type="Unsupported LocalResource Access",
+                    attempted=f"LocalResource.{name}",
+                    hint=_local_resource_hint(name),
+                    caller=find_caller_location(),
+                ) from None
+            raise
+
     def __repr__(self) -> str:
         """Detailed string representation of the local resource.
 
@@ -998,6 +1030,77 @@ class LocalResource(BaseResource):
             f"filename='{self.filename}', modality='{self.modality}', "
             f"size={self.size_mb}MB)"
         )
+
+
+_RESOURCE_ONLY_MEMBERS_CACHE: frozenset[str] | None = None
+
+_LOCAL_RESOURCE_HINTS: dict[str, str] = {
+    'fetch_annotations': (
+        "Server annotations are not available in inference pods. "
+        "Only the input file data via resource.fetch_file_data() is available."
+    ),
+    'metadata': (
+        "Server-side metadata is not available on LocalResource. "
+        "Read DICOM/NIfTI headers directly from resource.fetch_file_data()."
+    ),
+    'patient_id': (
+        "Server-side patient_id is not available on LocalResource. "
+        "Read DICOM headers directly from resource.fetch_file_data() if needed."
+    ),
+    'get_patient_id': (
+        "Server-side patient_id is not available on LocalResource. "
+        "Read DICOM headers directly from resource.fetch_file_data() if needed."
+    ),
+    'study_uid': (
+        "Server-side DICOM UIDs are not available on LocalResource. "
+        "Read DICOM headers directly from resource.fetch_file_data() if needed."
+    ),
+    'series_uid': (
+        "Server-side DICOM UIDs are not available on LocalResource. "
+        "Read DICOM headers directly from resource.fetch_file_data() if needed."
+    ),
+    'instance_uid': (
+        "Server-side DICOM UIDs are not available on LocalResource. "
+        "Read DICOM headers directly from resource.fetch_file_data() if needed."
+    ),
+    '_api': "Datamint API client access is not available in offline inference pods.",
+    'url': "Datamint web app URLs require an API client and are not available on LocalResource.",
+    'show': "Opening resources in a browser is not available on LocalResource.",
+    'is_cached': "Server cache helpers are not available on LocalResource; data is already local.",
+    'invalidate_cache': "Server cache helpers are not available on LocalResource; data is already local.",
+}
+
+
+def _get_resource_only_members() -> frozenset[str]:
+    global _RESOURCE_ONLY_MEMBERS_CACHE
+    if _RESOURCE_ONLY_MEMBERS_CACHE is None:
+        resource_names = set(Resource.__dict__) | set(Resource.model_fields) | {'_api'}
+        local_names = (
+            set(BaseResource.__dict__)
+            | set(BaseResource.model_fields)
+            | set(LocalResource.__dict__)
+            | set(LocalResource.model_fields)
+        )
+        _RESOURCE_ONLY_MEMBERS_CACHE = frozenset(
+            name for name in (resource_names - local_names)
+            if not (name.startswith('__') and name.endswith('__'))
+        )
+    return _RESOURCE_ONLY_MEMBERS_CACHE
+
+
+def _local_resource_hint(attr_name: str) -> str:
+    if attr_name in _LOCAL_RESOURCE_HINTS:
+        return _LOCAL_RESOURCE_HINTS[attr_name]
+    if attr_name in {'get_depth', 'get_slice', 'get_slice_resource', 'iter_slices',
+                     'get_frame', 'get_frame_resource', 'iter_frames'}:
+        return (
+            "Use resource.fetch_file_data() or SlicedVolumeResource / SlicedVideoResource "
+            "instead of Resource-only slicing helpers on LocalResource."
+        )
+    return (
+        f"'{attr_name}' is only available on server-backed Resource objects, not LocalResource "
+        "in inference pods. Rely only on BaseResource fields and resource.fetch_file_data()."
+    )
 
 
 def _ensure_specialized_resource_types_loaded() -> None:

@@ -118,6 +118,23 @@ class LinkedModelLoader:
             if os.path.exists(local):
                 _LOGGER.info("Model found locally at '%s'", local)
                 return os.path.abspath(local)
+        from datamint.exceptions import OfflineInferenceError
+        from datamint.mlflow.flavors.offline_guard import (
+            find_caller_location,
+            is_offline_guard_active,
+        )
+
+        if is_offline_guard_active():
+            raise OfflineInferenceError(
+                violation_type="Unbundled Linked Model",
+                attempted=f"load linked model '{uri}'",
+                hint=(
+                    f"Linked model '{uri}' was not found locally (checked '{uri}' and "
+                    f"'{LINKED_MODELS_DIR}/'). Declare linked models in mlflow_models_uri / "
+                    "mlflow_torch_models_uri so they are bundled into the container image."
+                ),
+                caller=find_caller_location(),
+            )
         return uri
 
     def _load_generic(

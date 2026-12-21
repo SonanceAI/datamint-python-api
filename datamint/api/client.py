@@ -68,6 +68,23 @@ class Api:
                 Set to False only in development environments with self-signed certificates.
                 Can also be a path to a CA bundle file for custom certificate verification.
         """
+        from datamint.exceptions import OfflineInferenceError
+        from datamint.mlflow.flavors.offline_guard import (
+            find_caller_location,
+            is_offline_guard_active,
+        )
+
+        if is_offline_guard_active():
+            raise OfflineInferenceError(
+                violation_type="Datamint API Blocked",
+                attempted="datamint.Api()",
+                hint=(
+                    "Inference pods have no network access and cannot connect to the Datamint API. "
+                    "Pass all required data via LocalResource inputs or bundled model artifacts."
+                ),
+                caller=find_caller_location(),
+            )
+
         if server_url is None:
             server_url = datamint.configs.get_value(datamint.configs.APIURL_KEY)
             if server_url is None:

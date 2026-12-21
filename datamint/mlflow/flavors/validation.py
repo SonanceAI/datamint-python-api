@@ -2,14 +2,21 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
+
+from datamint.exceptions import OfflineInferenceError
+from datamint.mlflow.flavors.offline_guard import (
+    log_offline_violation,
+    offline_inference_guard,
+)
 
 if TYPE_CHECKING:
     from mlflow.models import ModelSignature
 
     from datamint.dataset.base import DatamintBaseDataset
-    from datamint.entities.resource import BaseResource
+    from datamint.entities.resource import BaseResource, LocalResource
     from datamint.mlflow.flavors.model import BaseDatamintModel
 
 _LOGGER = logging.getLogger(__name__)
@@ -104,16 +111,68 @@ def _check_metadata(model: BaseDatamintModel) -> list[ValidationIssue]:
     return issues
 
 
+def _to_local_resources(resources: Sequence[BaseResource]) -> list[LocalResource]:
+    """Materialize Resource instances into pod-equivalent LocalResource objects."""
+    from datamint.entities.resource import LocalResource
+
+    local_samples: list[LocalResource] = []
+    for res in resources:
+        if isinstance(res, LocalResource):
+            local_samples.append(res)
+            continue
+        raw_data = res.fetch_file_data(auto_convert=False, use_cache=True)
+        local_samples.append(
+            LocalResource(
+                raw_data=raw_data,
+                id=res.id,
+                storage=res.storage,
+                location=res.location,
+                filename=res.filename,
+                mimetype=res.mimetype,
+                status=res.status,
+                created_at=res.created_at,
+                created_by=res.created_by,
+                modality=res.modality,
+            )
+        )
+    return local_samples
+
+
 def _check_inference(
     model: BaseDatamintModel,
     sample: list[BaseResource],
+    *,
+    offline: bool = True,
 ) -> tuple[list[ValidationIssue], ModelSignature | None]:
     issues: list[ValidationIssue] = []
     signature = None
 
     try:
-        output = model.predict(sample)
+        if offline:
+            with offline_inference_guard(phase="validate", log_violations=False):
+                output = model.predict(sample)
+        else:
+            output = model.predict(sample)
         issues.append(ValidationIssue('predict', True, f'predict() OK on {len(sample)} sample(s)'))
+        if offline:
+            issues.append(
+                ValidationIssue(
+                    'offline_compatibility',
+                    True,
+                    'predict() succeeded offline with LocalResource inputs',
+                )
+            )
+    except OfflineInferenceError as e:
+        log_offline_violation(e, logger=_LOGGER)
+        issues.append(
+            ValidationIssue(
+                'offline_compatibility',
+                False,
+                f'offline pod constraint violated ({e.violation_type}): {e.attempted}. {e.hint}',
+                'error',
+            )
+        )
+        return issues, None
     except Exception as e:
         issues.append(ValidationIssue('predict', False, f'predict() raised: {e}', 'error'))
         return issues, None
@@ -203,12 +262,23 @@ def validate_model(
     sample_input: list[BaseResource] | None = None,
     *,
     n_samples: int = 2,
+    offline: bool = True,
 ) -> ValidationReport:
     """Validate a DatamintModel locally before deployment.
 
     Runs metadata checks and, when sample data is available, an inference
     smoke test with annotation_specs/task_type consistency checks.
     The inferred MLflow signature is attached to the report.
+
+    Args:
+        model: The DatamintModel to validate.
+        dataset: Optional dataset to draw sample inputs from.
+        sample_input: Optional explicit list of resources to run inference on.
+        n_samples: Maximum number of samples to draw from *dataset*.
+        offline: When True (default), simulates inference pod constraints by
+            converting ``Resource`` samples to ``LocalResource`` and running
+            ``predict()`` inside :func:`offline_inference_guard` (no network).
+            Pass ``offline=False`` to skip the offline pod simulation.
     """
     resolved: list[BaseResource] | None = sample_input
     if resolved is None and dataset is not None:
@@ -220,7 +290,10 @@ def validate_model(
 
     signature = None
     if resolved:
-        tier2, signature = _check_inference(model, resolved)
+        inference_sample: list[BaseResource] = (
+            list(_to_local_resources(resolved)) if offline else resolved
+        )
+        tier2, signature = _check_inference(model, inference_sample, offline=offline)
         issues.extend(tier2)
     else:
         issues.append(ValidationIssue('inference', False,

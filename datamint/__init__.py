@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from .importers.coco import COCOImporter as COCOImporter
     from .importers.pascal_voc import PascalVOCImporter as PascalVOCImporter
     from .importers.yolo import YOLOImporter as YOLOImporter
+    from .mlflow.flavors.offline_guard import (
+        offline_inference_guard as offline_inference_guard,
+    )
     from .mlflow.flavors.validation import (
         ModelValidationError as ModelValidationError,
         ValidationIssue as ValidationIssue,
@@ -56,6 +59,7 @@ else:
             "dataset.video_dataset": ["VideoDataset"],
             "dataset.volume_dataset": ["VolumeDataset"],
             "evaluate": ["Evaluator", "EvaluationResult"],
+            "mlflow.flavors.offline_guard": ["offline_inference_guard"],
             "mlflow.flavors.validation": ["validate_model", "ValidationReport",
                                           "ValidationIssue", "ModelValidationError"],
             "default_project": ["select_project"],

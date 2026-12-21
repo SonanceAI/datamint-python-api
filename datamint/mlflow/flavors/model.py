@@ -1,3 +1,5 @@
+import contextlib
+import functools
 import json
 import logging
 from abc import ABC
@@ -19,14 +21,22 @@ from datamint.entities.annotations import (
     ImageSegmentation,
 )
 from datamint.entities.annotations.annotation_spec import AnnotationSpec
-from datamint.entities.resource import BaseResource
+from datamint.entities.resource import BaseResource, LocalResource
 from datamint.entities.resources.volume_resource import VolumeResource
 from datamint.entities.sliced_resource import SlicedVolumeResource
 from datamint.entities.sliced_video_resource import SlicedVideoResource
+from datamint.exceptions import OfflineInferenceError
 from datamint.mlflow.flavors.model_loader import (
     LINKED_MODELS_DIR as DEFAULT_LINKED_MODELS_DIR,
 )
 from datamint.mlflow.flavors.model_loader import LinkedModelLoader, _safe_module_to
+from datamint.mlflow.flavors.offline_guard import (
+    find_caller_location,
+    is_offline_guard_active,
+    is_pod_offline_env,
+    log_offline_violation,
+    offline_inference_guard,
+)
 from datamint.mlflow.flavors.prediction_router import DeployedModelPrompts, PredictionRouter, bridge_mode
 from datamint.mlflow.flavors.task_type import TaskType
 
@@ -115,6 +125,21 @@ class BaseDatamintModel(PythonModel, ABC):
     annotation_specs: ClassVar[list[AnnotationSpec] | None] = None
     """Annotation specs this model produces. Subclasses can override at the class body level.
     When ``None``, specs may be provided via ``log_model``/``save_model`` instead."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        own_load_context = cls.__dict__.get("load_context")
+        if own_load_context is not None and not getattr(own_load_context, "_offline_guarded", False):
+            @functools.wraps(own_load_context)
+            def _guarded_load_context(self: "BaseDatamintModel", context: PythonModelContext) -> None:
+                if is_pod_offline_env() or is_offline_guard_active():
+                    with offline_inference_guard(phase="load_context"):
+                        own_load_context(self, context)
+                else:
+                    own_load_context(self, context)
+
+            _guarded_load_context._offline_guarded = True  # type: ignore[attr-defined]
+            cls.load_context = _guarded_load_context  # type: ignore[method-assign]
 
     def __init__(
         self,
@@ -235,14 +260,20 @@ class BaseDatamintModel(PythonModel, ABC):
         models) — but always call ``super().load_context(context)`` first
         so that :attr:`inference_device` is set before any model loading.
         """
-        if context is not None:
-            logger.info("Loading model context %s and detecting device...",
-                        f'{context.artifacts=} | {context.model_config=}')
-        self._detect_device(context)
-        self._move_to_device(self.inference_device)
-        
-        #Force a fresh discovery against the code that's actually running now
-        self._invalidate_router()
+        cm = (
+            offline_inference_guard(phase="load_context")
+            if (is_pod_offline_env() or is_offline_guard_active())
+            else contextlib.nullcontext()
+        )
+        with cm:
+            if context is not None:
+                logger.info("Loading model context %s and detecting device...",
+                            f'{context.artifacts=} | {context.model_config=}')
+            self._detect_device(context)
+            self._move_to_device(self.inference_device)
+
+            # Force a fresh discovery against the code that's actually running now
+            self._invalidate_router()
 
     # ------------------------------------------------------------------
     # Serialization
@@ -259,6 +290,26 @@ class BaseDatamintModel(PythonModel, ABC):
     # ------------------------------------------------------------------
     # Prediction dispatch
     # ------------------------------------------------------------------
+    @staticmethod
+    def _validate_offline_inputs(model_input: Sequence[Any]) -> None:
+        for idx, item in enumerate(model_input):
+            if isinstance(item, LocalResource):
+                continue
+            if isinstance(item, (SlicedVolumeResource, SlicedVideoResource)) and isinstance(
+                getattr(item, "_parent", None), LocalResource
+            ):
+                continue
+            raise OfflineInferenceError(
+                violation_type="Invalid Offline Input",
+                attempted=f"model_input[{idx}] is {type(item).__name__}",
+                hint=(
+                    "Inference pods only receive LocalResource inputs (or SlicedVolumeResource / "
+                    "SlicedVideoResource wrapping a LocalResource). Convert Resource inputs to "
+                    "LocalResource before calling predict() in offline mode."
+                ),
+                caller=find_caller_location(),
+            )
+
     def predict(  # pyright: ignore[reportIncompatibleMethodOverride]
         self,
         model_input: list[BaseResource],
@@ -285,33 +336,56 @@ class BaseDatamintModel(PythonModel, ABC):
             "[%s] Starting prediction on %d resources | device=%s",
             self.__class__.__name__, len(model_input), self.inference_device,
         )
+        offline = is_offline_guard_active() or is_pod_offline_env()
+        cm = (
+            offline_inference_guard(phase="predict", log_violations=False)
+            if offline
+            else contextlib.nullcontext()
+        )
         try:
-            params = dict(params or {})
-            log_predictions = params.pop('log_predictions', False)
-            model_name = params.pop('model_name', None)
+            with cm:
+                params = dict(params or {})
+                log_predictions = params.pop('log_predictions', False)
+                model_name = params.pop('model_name', None)
 
-            raw_prompts = params.pop('prompts', None)
-            if raw_prompts is not None:
-                # Sent JSON-encoded
-                if isinstance(raw_prompts, str):
-                    raw_prompts = json.loads(raw_prompts)
-                params['prompts'] = (
-                    raw_prompts
-                    if isinstance(raw_prompts, DeployedModelPrompts)
-                    else DeployedModelPrompts.from_dict(raw_prompts)
+                if offline:
+                    if log_predictions:
+                        raise OfflineInferenceError(
+                            violation_type="Datamint API Blocked",
+                            attempted="predict(params={'log_predictions': True})",
+                            hint=(
+                                "Uploading predictions from inside an inference pod is not allowed; "
+                                "the platform collects and stores returned annotations automatically."
+                            ),
+                            caller=find_caller_location(),
+                        )
+                    self._validate_offline_inputs(model_input)
+
+                raw_prompts = params.pop('prompts', None)
+                if raw_prompts is not None:
+                    # Sent JSON-encoded
+                    if isinstance(raw_prompts, str):
+                        raw_prompts = json.loads(raw_prompts)
+                    params['prompts'] = (
+                        raw_prompts
+                        if isinstance(raw_prompts, DeployedModelPrompts)
+                        else DeployedModelPrompts.from_dict(raw_prompts)
+                    )
+
+                result = self._router.dispatch(model_input, params)
+                logger.info(
+                    "[%s] Prediction completed | results_count=%d",
+                    self.__class__.__name__, len(result),
                 )
 
-            result = self._router.dispatch(model_input, params)
-            logger.info(
-                "[%s] Prediction completed | results_count=%d",
-                self.__class__.__name__, len(result),
-            )
+                if log_predictions:
+                    logger.info("[%s] Logging predictions to server", self.__class__.__name__)
+                    self._log_predictions(model_input, result, model_name=model_name)
 
-            if log_predictions:
-                logger.info("[%s] Logging predictions to server", self.__class__.__name__)
-                self._log_predictions(model_input, result, model_name=model_name)
-
-            return result
+                return result
+        except OfflineInferenceError as e:
+            log_offline_violation(e, logger=logger)
+            raise
         except Exception as e:
             logger.error(
                 "[%s] Failed to predict on %d resources: %s",

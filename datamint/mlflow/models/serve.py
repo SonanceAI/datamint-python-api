@@ -95,7 +95,20 @@ def _patch_get_cmd():
     mlserver.get_cmd = patched_get_cmd
 
 
+def _configure_offline_env():
+    """Ensure inference pods run with offline fail-fast environment variables set."""
+    defaults = {
+        'DATAMINT_INFERENCE_OFFLINE': '1',
+        'HF_HUB_OFFLINE': '1',
+        'TRANSFORMERS_OFFLINE': '1',
+        'HF_DATASETS_OFFLINE': '1',
+    }
+    for key, value in defaults.items():
+        os.environ.setdefault(key, value)
+
+
 def main():
+    _configure_offline_env()
     _patch_get_cmd()
     _configure_gpu_device()
     C._serve('local')
