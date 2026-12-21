@@ -18,7 +18,13 @@ def _configure_gpu_device():
     ``MLFLOW_DEFAULT_PREDICTION_DEVICE`` but not already configured.
     Also attempts to detect CUDA availability at startup.
     """
-    device = os.environ.get('MLFLOW_DEFAULT_PREDICTION_DEVICE', 'cpu')
+    device = os.environ.get('MLFLOW_DEFAULT_PREDICTION_DEVICE')
+    if not device:
+        _LOGGER.info(
+            "MLFLOW_DEFAULT_PREDICTION_DEVICE not set; leaving CUDA_VISIBLE_DEVICES as-is (%s)",
+            os.environ.get('CUDA_VISIBLE_DEVICES', 'not set'),
+        )
+        return
     if device.startswith('cuda'):
         if 'CUDA_VISIBLE_DEVICES' in os.environ:
             _LOGGER.info(

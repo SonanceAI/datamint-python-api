@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 
-from medimgkit.nifti_utils import NIFTI_MIMES
+from medimgkit.nifti_utils import DEFAULT_NIFTI_MIME, NIFTI_MIMES
 from pydantic import Field, PrivateAttr
 from typing_extensions import override
 
@@ -806,6 +806,16 @@ class LocalResource(BaseResource):
         if raw_data is not None and local_filepath is not None:
             raise ValueError("Only one of local_filepath or raw_data should be provided.")
 
+        def _resolve_mimetype(raw_or_path: Any, filename: str | None) -> str:
+            detected, _ = guess_type(raw_or_path)
+            if (
+                filename
+                and filename.casefold().endswith(('.nii.gz', '.nii'))
+                and detected in (None, DEFAULT_MIME_TYPE, 'application/gzip')
+            ):
+                return DEFAULT_NIFTI_MIME
+            return detected if detected else DEFAULT_MIME_TYPE
+
         # Check if local_filepath is a URL
         if local_filepath is not None:
             local_filepath_str = str(local_filepath)
@@ -843,11 +853,9 @@ class LocalResource(BaseResource):
 
                 # Determine mimetype
                 assert raw_data is not None
-                mimetype, _ = guess_type(raw_data)
-                if mimetype is None and content_type:
+                mimetype = kwargs.get('mimetype') or _resolve_mimetype(raw_data, filename)
+                if mimetype == DEFAULT_MIME_TYPE and content_type:
                     mimetype = content_type
-                if mimetype is None:
-                    mimetype = DEFAULT_MIME_TYPE
 
                 default_values = {
                     'id': '',
@@ -872,16 +880,6 @@ class LocalResource(BaseResource):
                 super().__init__(**local_data)
                 return
 
-        def _resolve_mimetype(raw_or_path: Any, filename: str | None) -> str:
-            detected, _ = guess_type(raw_or_path)
-            if (
-                filename
-                and filename.casefold().endswith(('.nii.gz', '.nii'))
-                and detected in (None, DEFAULT_MIME_TYPE, 'application/gzip')
-            ):
-                return 'application/x-nifti'
-            return detected if detected else DEFAULT_MIME_TYPE
-
         source_file_defaults: dict[str, Any] = {}
         if convert_to_bytes and local_filepath:
             file_path = Path(local_filepath)
@@ -891,15 +889,21 @@ class LocalResource(BaseResource):
                 'location': str(file_path),
                 'filename': file_path.name,
                 'modality': detect_modality(file_path),
-                'mimetype': _resolve_mimetype(file_path, file_path.name),
                 'created_at': datetime.fromtimestamp(file_path.stat().st_ctime).isoformat(),
             }
+            if not kwargs.get('mimetype'):
+                source_file_defaults['mimetype'] = _resolve_mimetype(
+                    file_path,
+                    kwargs.get('filename') or file_path.name,
+                )
             raw_data = file_path.read_bytes()
             local_filepath = None
         if raw_data is not None:
             assert raw_data is not None
             filename = kwargs.get('filename') or source_file_defaults.get('filename') or 'raw_data'
-            if 'mimetype' in source_file_defaults:
+            if kwargs.get('mimetype'):
+                mimetype = kwargs['mimetype']
+            elif 'mimetype' in source_file_defaults:
                 mimetype = source_file_defaults['mimetype']
             elif isinstance(raw_data, str):
                 mimetype = _resolve_mimetype(raw_data.encode(), filename)

@@ -138,6 +138,26 @@ def _to_local_resources(resources: Sequence[BaseResource]) -> list[LocalResource
     return local_samples
 
 
+def _serialize_for_signature(
+    obj: object,
+    *,
+    exclude_defaults: bool = False,
+    exclude_none: bool = False,
+) -> object:
+    if hasattr(obj, 'model_dump'):
+        has_raw_data = getattr(obj, 'raw_data', None) is not None
+        dumped = obj.model_dump(
+            mode='json',
+            exclude={'raw_data'} if has_raw_data else None,
+            exclude_defaults=exclude_defaults,
+            exclude_none=exclude_none,
+        )
+        if has_raw_data:
+            dumped['raw_data'] = ''
+        return dumped
+    return obj
+
+
 def _check_inference(
     model: BaseDatamintModel,
     sample: list[BaseResource],
@@ -199,8 +219,21 @@ def _check_inference(
 
         from datamint.mlflow.flavors.datamint_flavor import _process_input_example
 
-        data_example, params_example = _process_input_example(None)
-        signature = infer_signature(model_input=data_example, params=params_example)
+        _, params_example = _process_input_example(None)
+        serialized_input = [_serialize_for_signature(r, exclude_defaults=True) for r in sample]
+        serialized_output = (
+            [
+                [_serialize_for_signature(ann, exclude_none=True) for ann in inner]
+                for inner in output
+            ]
+            if len(output) == len(sample)
+            else None
+        )
+        signature = infer_signature(
+            model_input=serialized_input,
+            model_output=serialized_output,
+            params=params_example,
+        )
         issues.append(ValidationIssue('signature', True, 'MLflow signature inferred'))
     except Exception as e:
         issues.append(ValidationIssue('signature', False, f'signature inference failed: {e}', 'warning'))

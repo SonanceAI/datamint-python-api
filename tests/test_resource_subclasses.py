@@ -1,7 +1,13 @@
+from pathlib import Path
+from unittest.mock import patch
+
+from medimgkit.nifti_utils import DEFAULT_NIFTI_MIME
+
 from datamint.api.client import Api
 from datamint.entities import (
     DICOMResource,
     ImageResource,
+    LocalResource,
     NiftiResource,
     Resource,
     VideoResource,
@@ -117,3 +123,28 @@ class TestResourceSubclasses:
 
         assert isinstance(resource, VideoResource)
         assert resource._api is api.resources
+
+
+class TestLocalResourceNifti:
+    def test_convert_to_bytes_resolves_nifti_gz_to_default_nifti_mime(self, tmp_path: Path) -> None:
+        nifti_path = tmp_path / 'scan.nii.gz'
+        nifti_path.write_bytes(b'\x1f\x8bfake')
+
+        resource = LocalResource(local_filepath=nifti_path, convert_to_bytes=True)
+
+        assert resource.filename == 'scan.nii.gz'
+        assert resource.mimetype == DEFAULT_NIFTI_MIME
+        assert resource.is_nifti() is True
+        assert resource.is_volume() is True
+        assert resource.is_image() is False
+
+    def test_explicit_mimetype_skips_guess_type(self) -> None:
+        with patch('medimgkit.format_detection.guess_type', side_effect=AssertionError('should not be called')):
+            resource = LocalResource(
+                raw_data=b'fake',
+                filename='scan.nii.gz',
+                mimetype=DEFAULT_NIFTI_MIME,
+            )
+
+        assert resource.mimetype == DEFAULT_NIFTI_MIME
+        assert resource.is_nifti() is True
