@@ -218,16 +218,18 @@ class ProjectsApi(CRUDEntityApi[Project]):
         if project is not None:
             return project
 
-        if self._default_project is not None:
-            return self._default_project
-
         from datamint.default_project import get_default_project_hint
         hint = get_default_project_hint()
         if hint is None:
+            self._default_project = None
             raise DefaultProjectNotSetError()
+
+        if self._default_project is not None and self._default_project.id == hint:
+            return self._default_project
 
         resolved = self._get_by_name_or_id(hint)
         if resolved is None:
+            self._default_project = None
             raise DefaultProjectNotSetError(hint=hint)
         self._default_project = resolved
         return resolved

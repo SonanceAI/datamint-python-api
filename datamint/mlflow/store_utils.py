@@ -50,7 +50,8 @@ def resolve_project_id(project_id: str | None, *, required: bool = True) -> str 
             if not required:
                 return None
             msg = ("No project_id provided and no active project found. "
-                   "Please set the active project using `datamint.mlflow.set_project()` and "
+                   "Please set the active project using `datamint.select_project()` "
+                   "(or `datamint.mlflow.set_project()`) and "
                    "ensure it is called before `mlflow.set_experiment()` and `mlflow.start_run()`.")
             _LOGGER.error(msg)
             # print all exception stack trace

@@ -44,10 +44,11 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
     endpoints. This handler resolves that scope automatically, in this order:
 
     1. an explicit ``project=`` argument,
-    2. the session's active project (see
-       :func:`datamint.mlflow.set_project`, ``DATAMINT_PROJECT_ID`` or
+    2. the session's active project (set via :func:`datamint.select_project`,
+       :func:`datamint.mlflow.set_project`, ``DATAMINT_PROJECT_ID``, or
        ``DATAMINT_PROJECT_NAME``),
-    3. the session's default project (see :func:`datamint.select_project`).
+    3. the session's default project hint (from :func:`datamint.select_project`
+       when MLflow setup was skipped).
 
     Methods that take no ``project`` argument (:meth:`__init__` aside) accept
     one so callers can override the ambient scope per call.

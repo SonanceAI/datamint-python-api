@@ -1,3 +1,4 @@
+import logging
 import threading
 from typing import TYPE_CHECKING
 
@@ -7,12 +8,18 @@ if TYPE_CHECKING:
     from datamint.api.client import Api as ApiType
     from datamint.entities.project import Project
 
+_LOGGER = logging.getLogger(__name__)
 _lock = threading.Lock()
 _default_project_hint: str | None = None
 
 
 def select_project(project: 'Project | str', api: 'ApiType | None' = None) -> 'Project':
     """Set the default project for the current session.
+
+    Also configures the active MLflow project and workspace (equivalent to
+    :func:`datamint.mlflow.set_project`) on a best-effort basis; if MLflow
+    configuration is incomplete or workspace binding fails, a warning is logged
+    and the SDK default project is still set.
 
     Args:
         project: The Project instance or project name/ID to set as default.
@@ -41,6 +48,16 @@ def select_project(project: 'Project | str', api: 'ApiType | None' = None) -> 'P
         if not owns_api:
             api.projects._default_project = resolved
 
+        try:
+            from datamint.mlflow.tracking.fluent import set_project as set_mlflow_project
+            set_mlflow_project(resolved)
+        except ValueError as exc:
+            _LOGGER.warning(
+                "Selected default project '%s', but could not configure MLflow active project: %s",
+                resolved.name,
+                exc,
+            )
+
         return resolved
     finally:
         if owns_api:
@@ -54,7 +71,10 @@ def get_default_project_hint() -> str | None:
 
 
 def clear_default_project() -> None:
-    """Clear the current default-project hint."""
+    """Clear the current default-project hint and reset the active MLflow project."""
     global _default_project_hint
     with _lock:
         _default_project_hint = None
+
+    from datamint.mlflow.tracking.fluent import _reset_active_project
+    _reset_active_project()
