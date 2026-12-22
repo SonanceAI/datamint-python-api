@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import logging
 import os
 import tempfile
@@ -13,7 +11,6 @@ from datamint.mlflow.flavors.model import BaseDatamintModel, ModelSettings
 from datamint.mlflow.flavors.task_type import TaskType
 
 _LOGGER = logging.getLogger(__name__)
-_LOGGER.info(f'importing NNUNetInferenceModel...')
 
 class NNUNetInferenceModel(BaseDatamintModel):
     """MLflow deploy adapter that runs nnUNet inference on Datamint resources.
@@ -46,16 +43,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
         checkpoint_name: str = 'checkpoint_final.pth',
         settings: ModelSettings | dict | None = None,
     ) -> None:
-        _LOGGER.info(
-            "[NNUNetInferenceModel.__init__] Initializing | configuration=%r | folds=%r | "
-            "checkpoint_name=%r | num_classes=%d | class_map=%r | settings=%r",
-            configuration,
-            folds,
-            checkpoint_name,
-            len(class_map) if class_map is not None else 0,
-            class_map,
-            settings,
-        )
         if settings is None:
             settings = ModelSettings(need_gpu=True)
         super().__init__(settings=settings)
@@ -64,10 +51,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
         self.folds = folds
         self.checkpoint_name = checkpoint_name
         self._predictor = None
-        _LOGGER.info(
-            "[NNUNetInferenceModel.__init__] Initialized successfully | need_gpu=%s",
-            self.settings.need_gpu,
-        )
 
     def load_context(self, context) -> None:
         """Initialise ``nnUNetPredictor`` from the MLflow bundle artifact.
@@ -82,27 +65,20 @@ class NNUNetInferenceModel(BaseDatamintModel):
         ``patch('nnunetv2.inference.predict_from_raw_data.nnUNetPredictor')``
         works correctly in tests.
         """
-        _LOGGER.info('loading model context...')
         t0 = time.perf_counter()
         artifact_keys = list(context.artifacts.keys()) if context and getattr(context, 'artifacts', None) else []
         model_config = getattr(context, 'model_config', None) if context else None
-        _LOGGER.info(
-            "[NNUNetInferenceModel.load_context] Starting | artifact_keys=%r | model_config=%r | "
-            "configuration=%r | folds=%r | checkpoint_name=%r",
-            artifact_keys,
-            model_config,
-            self.configuration,
-            self.folds,
-            self.checkpoint_name,
-        )
 
         super().load_context(context)
         ext_trainer_dir = str(Path(__file__).parent)
         os.environ.setdefault('nnUNet_extTrainer', ext_trainer_dir)
+        if str(self.inference_device).startswith('cuda'):
+            os.environ.setdefault('nnUNet_def_n_proc', os.environ.get('OMP_NUM_THREADS') or '1')
         _LOGGER.info(
-            "[NNUNetInferenceModel.load_context] Device resolved=%r | nnUNet_extTrainer=%r",
+            "[NNUNetInferenceModel.load_context] Device resolved=%r | nnUNet_extTrainer=%r | nnUNet_def_n_proc=%r",
             self.inference_device,
             os.environ.get('nnUNet_extTrainer'),
+            os.environ.get('nnUNet_def_n_proc'),
         )
 
         import nnunetv2.inference.predict_from_raw_data as _pred_mod
@@ -114,11 +90,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
             if cuda_available
             else "unavailable"
         )
-        _LOGGER.info(
-            "[NNUNetInferenceModel.load_context] Imported torch==%s (cuda: %s) and nnunetv2 predictor module",
-            getattr(torch, '__version__', 'unknown'),
-            cuda_info,
-        )
 
         bundle_path = context.artifacts['nnunet_bundle']
         bundle_dir = Path(bundle_path)
@@ -127,11 +98,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
                 f"{p.relative_to(bundle_dir)} ({p.stat().st_size}B)" if p.is_file() else f"{p.relative_to(bundle_dir)}/"
                 for p in sorted(bundle_dir.rglob('*'))
             ]
-            _LOGGER.info(
-                "[NNUNetInferenceModel.load_context] Bundle path=%r exists | contents=%r",
-                bundle_path,
-                bundle_entries,
-            )
         else:
             _LOGGER.warning(
                 "[NNUNetInferenceModel.load_context] Bundle path=%r does NOT exist on disk!",
@@ -139,32 +105,19 @@ class NNUNetInferenceModel(BaseDatamintModel):
             )
 
         device = torch.device(self.inference_device)
-        _LOGGER.info(
-            "[NNUNetInferenceModel.load_context] Creating nnUNetPredictor(device=%r)...",
-            device,
+        predictor = _pred_mod.nnUNetPredictor(
+            device=device,
+            verbose=True,
+            verbose_preprocessing=True,
+            allow_tqdm=False,
         )
-        predictor = _pred_mod.nnUNetPredictor(device=device)
 
-        t_init = time.perf_counter()
-        _LOGGER.info(
-            "[NNUNetInferenceModel.load_context] Calling initialize_from_trained_model_folder("
-            "model_training_output_dir=%r, use_folds=%r, checkpoint_name=%r)...",
-            bundle_path,
-            self.folds,
-            self.checkpoint_name,
-        )
         predictor.initialize_from_trained_model_folder(
             model_training_output_dir=bundle_path,
             use_folds=self.folds,
             checkpoint_name=self.checkpoint_name,
         )
         self._predictor = predictor
-        _LOGGER.info(
-            "[NNUNetInferenceModel.load_context] Predictor initialized successfully | "
-            "init_time=%.2fs | total_time=%.2fs",
-            time.perf_counter() - t_init,
-            time.perf_counter() - t0,
-        )
 
     def _write_resource_as_nifti(self, resource, out_dir: Path, case_index: int = 1) -> Path:
         """Write one resource as a single-channel nnUNet input NIfTI.
@@ -183,26 +136,9 @@ class NNUNetInferenceModel(BaseDatamintModel):
         t0 = time.perf_counter()
         resource_id = getattr(resource, 'id', None)
         filename = getattr(resource, 'filename', None)
-        _LOGGER.info(
-            "[NNUNetInferenceModel._write_resource_as_nifti] Starting | case_index=%d | "
-            "resource_type=%s | resource_id=%r | filename=%r | out_dir=%s",
-            case_index,
-            type(resource).__name__,
-            resource_id,
-            filename,
-            out_dir,
-        )
 
         t_fetch = time.perf_counter()
         nifti = resource.fetch_file_data(use_cache=True, auto_convert=True)
-        _LOGGER.info(
-            "[NNUNetInferenceModel._write_resource_as_nifti] Fetched resource data in %.2fs | "
-            "type=%s | shape=%r | dtype=%r",
-            time.perf_counter() - t_fetch,
-            type(nifti).__name__,
-            getattr(nifti, 'shape', None),
-            getattr(nifti, 'get_data_dtype', lambda: None)(),
-        )
 
         out_path = Path(out_dir) / f'case_{case_index:03d}_0000.nii.gz'
         # convert_format already called get_fdata() to force-load into a float64
@@ -211,14 +147,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
         # try to re-read from the closed handle, causing ValueError.
         t_save = time.perf_counter()
         data = nifti.get_fdata()
-        _LOGGER.info(
-            "[NNUNetInferenceModel._write_resource_as_nifti] Materialized voxel array | "
-            "shape=%r | dtype=%r | min=%.4g | max=%.4g",
-            data.shape,
-            data.dtype,
-            float(np.min(data)) if data.size else 0.0,
-            float(np.max(data)) if data.size else 0.0,
-        )
         nifti = nib.Nifti1Image(data, nifti.affine, nifti.header)
         nib.save(nifti, str(out_path))
         file_size = out_path.stat().st_size if out_path.exists() else -1
@@ -245,11 +173,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
         """
         t0 = time.perf_counter()
         file_size = pred_path.stat().st_size if pred_path.exists() else -1
-        _LOGGER.info(
-            "[NNUNetInferenceModel._nifti_to_annotation] Starting | pred_path=%s | size=%d bytes",
-            pred_path,
-            file_size,
-        )
         from datamint.entities.annotations.volume_segmentation import VolumeSegmentation
 
         nifti = nib.load(str(pred_path))
@@ -258,15 +181,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
         voxels = np.asanyarray(nifti.dataobj)
         unique_labels = np.unique(voxels).tolist()
         nonzero_voxels = int(np.count_nonzero(voxels))
-        _LOGGER.info(
-            "[NNUNetInferenceModel._nifti_to_annotation] Loaded prediction voxels | "
-            "shape=%r | dtype=%r | unique_labels=%r | nonzero_voxels=%d/%d",
-            voxels.shape,
-            voxels.dtype,
-            unique_labels,
-            nonzero_voxels,
-            voxels.size,
-        )
 
         nifti = nib.Nifti1Image(voxels, nifti.affine, nifti.header)
         ann = VolumeSegmentation.from_semantic_segmentation(nifti, self.class_map)
@@ -293,14 +207,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
             ``list[list[VolumeSegmentation]]`` — one inner list per resource,
             containing the annotations produced for that resource.
         """
-        _LOGGER.info(
-            "[NNUNetInferenceModel.predict_volume] Starting | num_resources=%d | "
-            "device=%r | predictor_loaded=%s | kwargs=%r",
-            len(model_input),
-            self.inference_device,
-            self._predictor is not None,
-            kwargs,
-        )
 
         if self._predictor is None:
             _LOGGER.error(
@@ -324,13 +230,10 @@ class NNUNetInferenceModel(BaseDatamintModel):
                 out_dir,
             )
 
+            input_file_lists: list[list[str]] = []
             for i, resource in enumerate(model_input, start=1):
-                _LOGGER.info(
-                    "[NNUNetInferenceModel.predict_volume] Exporting resource %d/%d",
-                    i,
-                    len(model_input),
-                )
-                self._write_resource_as_nifti(resource, in_dir, case_index=i)
+                nifti_path = self._write_resource_as_nifti(resource, in_dir, case_index=i)
+                input_file_lists.append([str(nifti_path)])
 
             in_files = sorted(f"{p.name} ({p.stat().st_size}B)" for p in in_dir.iterdir())
             _LOGGER.info(
@@ -338,26 +241,18 @@ class NNUNetInferenceModel(BaseDatamintModel):
                 "input_files=%r",
                 in_files,
             )
-            t_pred = time.perf_counter()
 
-            # predict_from_files spawns subprocesses for preprocessing which
-            # crash silently in memory-constrained containers. The sequential
-            # variant runs everything in the main process and is correct for
-            # single-volume serving.
+            # Pass explicit list[list[str]] rather than str(in_dir): when given a
+            # directory string, nnUNetv2's _manage_input_and_output_lists calls
+            # create_lists_from_splitted_dataset_folder(), which spawns a 12-worker
+            # multiprocessing.Pool via fork and deadlocks in multi-threaded CUDA pods.
             self._predictor.predict_from_files_sequential(
-                str(in_dir), str(out_dir),
+                input_file_lists, str(out_dir),
                 save_probabilities=False,
             )
 
             out_files = sorted(out_dir.glob('*.nii.gz'))
             all_out_entries = sorted(p.name for p in out_dir.iterdir())
-            _LOGGER.info(
-                "[NNUNetInferenceModel.predict_volume] nnUNet inference completed in %.2fs | "
-                "nifti_outputs=%d | all_output_entries=%r",
-                time.perf_counter() - t_pred,
-                len(out_files),
-                all_out_entries,
-            )
             if len(out_files) != len(model_input):
                 _LOGGER.warning(
                     "[NNUNetInferenceModel.predict_volume] Output count mismatch: "
@@ -368,12 +263,6 @@ class NNUNetInferenceModel(BaseDatamintModel):
                 )
 
             for idx, pred_path in enumerate(out_files, start=1):
-                _LOGGER.info(
-                    "[NNUNetInferenceModel.predict_volume] Converting output %d/%d: %s",
-                    idx,
-                    len(out_files),
-                    pred_path.name,
-                )
                 ann = self._nifti_to_annotation(pred_path)
                 results.append([ann])
 
@@ -385,11 +274,4 @@ class NNUNetInferenceModel(BaseDatamintModel):
 
     def predict_default(self, model_input, **kwargs):
         """Alias for :meth:`predict_volume`."""
-        _LOGGER.info(
-            "[NNUNetInferenceModel.predict_default] Delegating %d resource(s) to predict_volume | kwargs=%r",
-            len(model_input),
-            kwargs,
-        )
         return self.predict_volume(model_input, **kwargs)
-
-_LOGGER.info('NNUNetInferenceModel imported.')

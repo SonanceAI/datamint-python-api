@@ -4,7 +4,7 @@ We also check that temporary directories are cleaned up after prediction.
 """
 import pytest
 
-pytest.importorskip("nnunetv2", minversion="2.4")
+pytest.importorskip("nnunetv2")
 
 import sys
 from pathlib import Path
@@ -73,18 +73,27 @@ def test_load_context_initializes_predictor(tmp_path):
 def test_predict_volume_returns_volume_segmentation(tmp_path):
     bundle = _make_bundle(tmp_path)
     model = NNUNetInferenceModel(class_map={1: 'liver'}, configuration='3d_fullres', folds=(0,))
+    captured_src = []
 
     def fake_predict(src, dst, **kw):
+        captured_src.append(src)
         arr = np.zeros((64, 64, 32), dtype=np.int32)
         arr[10:20, 10:20, 5:15] = 1
         nib.save(nib.Nifti1Image(arr, np.eye(4)), str(Path(dst) / 'case_001.nii.gz'))
 
     with patch('nnunetv2.inference.predict_from_raw_data.nnUNetPredictor') as MockPred:
-        MockPred.return_value.predict_from_files.side_effect = fake_predict
+        MockPred.return_value.predict_from_files_sequential.side_effect = fake_predict
         model.load_context(_make_context(bundle))
         results = model.predict_volume([_make_resource()])
 
     assert len(results) == 1 and results[0][0].class_map == {1: 'liver'}
+    # Must pass list[list[str]] (not a directory str) so nnUNetv2 skips
+    # create_lists_from_splitted_dataset_folder's forked multiprocessing.Pool(12).
+    assert len(captured_src) == 1
+    assert isinstance(captured_src[0], list)
+    assert len(captured_src[0]) == 1
+    assert isinstance(captured_src[0][0], list)
+    assert captured_src[0][0][0].endswith('case_001_0000.nii.gz')
 
 
 def test_predict_volume_cleans_up_temp_dir(tmp_path):
@@ -98,7 +107,7 @@ def test_predict_volume_cleans_up_temp_dir(tmp_path):
         nib.save(nib.Nifti1Image(arr, np.eye(4)), str(Path(dst) / 'case_001.nii.gz'))
 
     with patch('nnunetv2.inference.predict_from_raw_data.nnUNetPredictor') as MockPred:
-        MockPred.return_value.predict_from_files.side_effect = fake_predict
+        MockPred.return_value.predict_from_files_sequential.side_effect = fake_predict
         model.load_context(_make_context(bundle))
         model.predict_volume([_make_resource()])
 

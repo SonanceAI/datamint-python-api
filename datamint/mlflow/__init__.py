@@ -77,7 +77,7 @@ def _configure_mlflow_loggers():
                 },
             },
             "loggers": {
-                'datamint.mlflow': {
+                'datamint': {
                     "handlers": ["datamint_mlflow_handler"],
                     "level": mlflow_log_level,
                     "propagate": False,
