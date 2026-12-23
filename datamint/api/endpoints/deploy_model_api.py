@@ -201,8 +201,34 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
             e.params = {'id': entity_id}
             raise
 
+    def _iter_status_events(
+        self,
+        job_id_str: str,
+        *,
+        read_timeout: float | None = None,
+        deadline: float | None = None,
+        timeout_seconds: float | None = None,
+    ) -> Generator[dict[str, Any], None, None]:
+        timeout = self._build_stream_timeout(read_timeout)
+        with self._stream_request(
+            'GET',
+            f'/{self.endpoint_base}/status/{job_id_str}/stream',
+            timeout=timeout,
+        ) as resp:
+            for line in resp.iter_lines():
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise JobTimeoutError(
+                        f"Deployment job {job_id_str} did not finish within {timeout_seconds}s"
+                    )
+                if line.startswith('data:'):
+                    payload = line[len('data:'):].strip()
+                    if payload:
+                        yield json.loads(payload)
+
     def stream_status(self,
-                      job: str | DeployJob | None = None) -> Generator[dict[str, Any], None, None]:
+                      job: str | DeployJob | None = None,
+                      *,
+                      read_timeout: float | None = None) -> Generator[dict[str, Any], None, None]:
         """Stream status updates for a deployment job via Server-Sent Events.
 
         Yields dictionaries parsed from SSE ``data:`` lines until the
@@ -210,6 +236,8 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
 
         Args:
             job: The job ID string or ``DeployJob`` instance.
+            read_timeout: Idle read timeout in seconds. Defaults to ``None``
+                (no idle read timeout).
 
         Yields:
             Parsed JSON dictionaries for each SSE event.
@@ -218,12 +246,7 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
             raise TypeError("stream_status() missing required argument: 'job'")
         job_id_str = self._entid(job)
 
-        with self._stream_request('GET', f'/{self.endpoint_base}/status/{job_id_str}/stream') as resp:
-            for line in resp.iter_lines():
-                if line.startswith('data:'):
-                    payload = line[len('data:'):].strip()
-                    if payload:
-                        yield json.loads(payload)
+        yield from self._iter_status_events(job_id_str, read_timeout=read_timeout)
 
     def wait(
         self,
@@ -259,9 +282,18 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
         job_id = self._entid(job)
         deadline = (time.monotonic() + timeout) if timeout is not None else None
 
-        def _check_timeout() -> None:
-            if deadline is not None and time.monotonic() >= deadline:
+        def _remaining_timeout() -> float | None:
+            if deadline is None:
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise JobTimeoutError(f"Deployment job {job_id} did not finish within {timeout}s")
+            return remaining
+
+        def _check_timeout() -> None:
+            _remaining_timeout()
+
+        _check_timeout()
 
         def _sync_and_notify_snapshot(snapshot: DeployJob) -> None:
             if isinstance(job, DeployJob):
@@ -281,14 +313,29 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
 
         # --- Background build-log streaming (best effort) ---
         stop_logs = threading.Event()
+        resp_lock = threading.Lock()
+        active_log_resp: list[httpx.Response | None] = [None]
         log_thread: threading.Thread | None = None
         if on_log is not None:
+            def _register_log_resp(resp: httpx.Response | None) -> bool:
+                with resp_lock:
+                    active_log_resp[0] = resp
+                    return not stop_logs.is_set()
+
             def _consume_logs() -> None:
                 try:
-                    for line in self.stream_logs(job_id):
+                    for event in self._iter_log_events(
+                        job_id,
+                        read_timeout=None,
+                        on_response=_register_log_resp,
+                    ):
                         if stop_logs.is_set():
                             break
-                        on_log(line)
+                        if event.get('event') != _LOG_EVENT:
+                            continue
+                        line = event.get('line', event.get('log'))
+                        if line is not None:
+                            on_log(str(line))
                 except Exception as e:
                     logger.debug(f"Build-log stream ended or failed: {e}")
 
@@ -299,14 +346,22 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
 
         try:
             # --- Try SSE stream first ---
-            sse_stream = self.stream_status(job_id)
+            sse_stream = self._iter_status_events(
+                job_id,
+                read_timeout=_remaining_timeout(),
+                deadline=deadline,
+                timeout_seconds=timeout,
+            )
             try:
                 while True:
                     try:
                         event = next(sse_stream)
                     except StopIteration:
                         break
+                    except JobTimeoutError:
+                        raise
                     except Exception as e:
+                        _check_timeout()
                         logger.warning(f"SSE stream ended or failed ({e}); falling back to polling")
                         break
 
@@ -327,9 +382,17 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
                 _sync_and_notify_snapshot(current_job)
                 if (current_job.status or '').lower() in _TERMINAL_STATUSES:
                     return
-                time.sleep(poll_interval)
+                remaining = _remaining_timeout()
+                time.sleep(poll_interval if remaining is None else min(poll_interval, remaining))
         finally:
             stop_logs.set()
+            with resp_lock:
+                resp_to_close = active_log_resp[0]
+            if resp_to_close is not None:
+                try:
+                    resp_to_close.close()
+                except Exception:
+                    pass
             if log_thread is not None:
                 # The server closes the log stream when the job reaches a
                 # terminal state, so the thread normally ends on its own.
@@ -540,10 +603,63 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
             event['event'] = sse_event_name or _LOG_EVENT
         return event
 
+    def _iter_log_events(
+        self,
+        job_id: str,
+        *,
+        interval: float = 2.0,
+        read_timeout: float | None = None,
+        on_response: Callable[[httpx.Response | None], bool] | None = None,
+    ) -> Generator[dict[str, Any], None, None]:
+        self._validate_uuid(job_id)
+        params: dict[str, Any] = {'interval': interval}
+        timeout = self._build_stream_timeout(read_timeout)
+        try:
+            with self._stream_request(
+                'GET',
+                self._logs_path(job_id, 'stream'),
+                params=params,
+                timeout=timeout,
+            ) as resp:
+                if on_response is not None and not on_response(resp):
+                    return
+                try:
+                    sse_event_name: str | None = None
+                    for line in resp.iter_lines():
+                        if line == '':
+                            sse_event_name = None
+                            continue
+                        if line.startswith('event:'):
+                            sse_event_name = line[len('event:'):].strip()
+                            continue
+                        if not line.startswith('data:'):
+                            continue
+                        payload = line[len('data:'):].strip()
+                        current_event_name = sse_event_name
+                        sse_event_name = None
+                        if not payload:
+                            continue
+                        event = self._parse_log_event(payload, current_event_name)
+                        if event.get('event') == _STREAM_END_EVENT:
+                            return
+                        yield event
+                finally:
+                    if on_response is not None:
+                        on_response(None)
+        except (ItemNotFoundError, ValidationError) as e:
+            cause = e.__cause__
+            if isinstance(e, ItemNotFoundError) or (
+                isinstance(cause, httpx.HTTPStatusError)
+                and cause.response.status_code == 404
+            ):
+                raise ItemNotFoundError('deploy-model', {'job_id': job_id}) from e
+            raise
+
     def stream_log_events(self,
                           job: str | DeployJob,
                           *,
-                          interval: float = 2.0) -> Generator[dict[str, Any], None, None]:
+                          interval: float = 2.0,
+                          read_timeout: float | None = None) -> Generator[dict[str, Any], None, None]:
         """Stream build-log SSE events for a Docker build job.
 
         This is the low-level variant of :meth:`stream_logs`: it yields the
@@ -558,6 +674,8 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
             job: Job ID string or ``DeployJob`` entity.
             interval: Seconds between server-side log polls for archived
                 (DB-only) jobs (0.5 to 10.0).
+            read_timeout: Idle read timeout in seconds. Defaults to ``None``
+                (no idle read timeout).
 
         Yields:
             Event dictionaries with at least an ``'event'`` key
@@ -570,42 +688,13 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
             httpx.HTTPStatusError: If the server returns another error status.
         """
         job_id = self._entid(job)
-        self._validate_uuid(job_id)
-        params: dict[str, Any] = {'interval': interval}
-        try:
-            with self._stream_request('GET', self._logs_path(job_id, 'stream'), params=params) as resp:
-                sse_event_name: str | None = None
-                for line in resp.iter_lines():
-                    if line == '':
-                        sse_event_name = None
-                        continue
-                    if line.startswith('event:'):
-                        sse_event_name = line[len('event:'):].strip()
-                        continue
-                    if not line.startswith('data:'):
-                        continue
-                    payload = line[len('data:'):].strip()
-                    current_event_name = sse_event_name
-                    sse_event_name = None
-                    if not payload:
-                        continue
-                    event = self._parse_log_event(payload, current_event_name)
-                    if event.get('event') == _STREAM_END_EVENT:
-                        return
-                    yield event
-        except (ItemNotFoundError, ValidationError) as e:
-            cause = e.__cause__
-            if isinstance(e, ItemNotFoundError) or (
-                isinstance(cause, httpx.HTTPStatusError)
-                and cause.response.status_code == 404
-            ):
-                raise ItemNotFoundError('deploy-model', {'job_id': job_id}) from e
-            raise
+        yield from self._iter_log_events(job_id, interval=interval, read_timeout=read_timeout)
 
     def stream_logs(self,
                     job: str | DeployJob,
                     *,
-                    interval: float = 2.0) -> Generator[str, None, None]:
+                    interval: float = 2.0,
+                    read_timeout: float | None = None) -> Generator[str, None, None]:
         """Stream new build-log lines of a Docker build job via SSE.
 
         Convenience wrapper over :meth:`stream_log_events` that yields only
@@ -617,6 +706,8 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
             job: Job ID string or ``DeployJob`` entity.
             interval: Seconds between server-side log polls for archived
                 (DB-only) jobs (0.5 to 10.0).
+            read_timeout: Idle read timeout in seconds. Defaults to ``None``
+                (no idle read timeout).
 
         Yields:
             Each new build-log line as a string.
@@ -626,7 +717,7 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
             ItemNotFoundError: If the job does not exist.
             httpx.HTTPStatusError: If the server returns another error status.
         """
-        for event in self.stream_log_events(job, interval=interval):
+        for event in self.stream_log_events(job, interval=interval, read_timeout=read_timeout):
             if event.get('event') != _LOG_EVENT:
                 continue
             line = event.get('line', event.get('log'))

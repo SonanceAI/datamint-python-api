@@ -346,6 +346,22 @@ class BaseApi:
         except Exception:
             pass  # Ignore errors during cleanup
 
+    def _build_stream_timeout(self, read_timeout: float | None = None) -> httpx.Timeout:
+        """Build an ``httpx.Timeout`` for streaming requests.
+
+        Preserves connect/write/pool timeouts from the client while overriding
+        the read timeout (default ``None`` disables the idle read timeout).
+        """
+        base = self.client.timeout
+        if isinstance(base, httpx.Timeout):
+            return httpx.Timeout(
+                connect=base.connect,
+                read=read_timeout,
+                write=base.write,
+                pool=base.pool,
+            )
+        return httpx.Timeout(base, read=read_timeout)
+
     @contextlib.contextmanager
     def _stream_request(self, method: str, endpoint: str, **kwargs):
         """Make streaming HTTP request with error handling.

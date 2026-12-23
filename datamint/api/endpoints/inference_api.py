@@ -112,13 +112,16 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
     ) -> dict[str, Any]:
         """Build the payload keys shared by every inference request."""
         model_ref = parse_model_reference(model_name)
-        payload: dict[str, Any] = {"model_name": model_ref.model_name}
-
-        if model_ref.project_name:
-            project = self.projects_api.get_by_name(model_ref.project_name, include_archived=True)
-            if project is None:
-                raise ItemNotFoundError("project", {"name": model_ref.project_name})
-            payload["project_id"] = project.id
+        payload: dict[str, Any] = {}
+        if model_ref.customer_name:
+            payload["model_uri"] = f"{model_ref.customer_name}/{model_ref.model_name}"
+        else:
+            payload["model_name"] = model_ref.model_name
+            if model_ref.project_name:
+                project = self.projects_api.get_by_name(model_ref.project_name, include_archived=True)
+                if project is None:
+                    raise ItemNotFoundError("project", {"name": model_ref.project_name})
+                payload["project_id"] = project.id
 
         if model_version is not None:
             payload["model_version"] = model_version
@@ -163,7 +166,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         # Lazily imported to avoid a circular dependency (fluent.py imports `datamint.Api`).
         from datamint.mlflow.tracking.fluent import get_active_project_id
 
-        if 'project_id' not in payload:
+        if 'project_id' not in payload and 'model_uri' not in payload:
             resolved_project_id = get_active_project_id()
             if resolved_project_id is not None:
                 payload['project_id'] = resolved_project_id
@@ -267,8 +270,34 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         """Alias for ``get_status`` to satisfy ``EntityBaseApi`` interface."""
         return self.get_status(entity_id)
 
+    def _iter_status_events(
+        self,
+        job_id_str: str,
+        *,
+        read_timeout: float | None = None,
+        deadline: float | None = None,
+        timeout_seconds: float | None = None,
+    ) -> Generator[dict[str, Any], None, None]:
+        timeout = self._build_stream_timeout(read_timeout)
+        with self._stream_request(
+            'GET',
+            f'/{self.endpoint_base}/status/{job_id_str}/stream',
+            timeout=timeout,
+        ) as resp:
+            for line in resp.iter_lines():
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise JobTimeoutError(
+                        f"Inference job {job_id_str} did not finish within {timeout_seconds}s"
+                    )
+                if line.startswith('data:'):
+                    payload = line[len('data:'):].strip()
+                    if payload:
+                        yield json.loads(payload)
+
     def stream_status(self,
-                      job: str | InferenceJob | None = None) -> Generator[dict[str, Any], None, None]:
+                      job: str | InferenceJob | None = None,
+                      *,
+                      read_timeout: float | None = None) -> Generator[dict[str, Any], None, None]:
         """Stream status updates for an inference job via Server-Sent Events.
 
         Yields dictionaries parsed from SSE ``data:`` lines until the
@@ -276,6 +305,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
 
         Args:
             job: The job ID string or ``InferenceJob`` instance.
+            read_timeout: Idle read timeout in seconds. Defaults to ``None``
+                (no idle read timeout).
 
         Yields:
             Parsed JSON dictionaries for each SSE event.
@@ -284,12 +315,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             raise TypeError("stream_status() missing required argument: 'job'")
         job_id_str = self._entid(job)
 
-        with self._stream_request('GET', f'/{self.endpoint_base}/status/{job_id_str}/stream') as resp:
-            for line in resp.iter_lines():
-                if line.startswith('data:'):
-                    payload = line[len('data:'):].strip()
-                    if payload:
-                        yield json.loads(payload)
+        yield from self._iter_status_events(job_id_str, read_timeout=read_timeout)
 
     def wait(
         self,
@@ -321,9 +347,18 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         job_id = self._entid(job)
         deadline = (time.monotonic() + timeout) if timeout is not None else None
 
-        def _check_timeout() -> None:
-            if deadline is not None and time.monotonic() >= deadline:
+        def _remaining_timeout() -> float | None:
+            if deadline is None:
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise JobTimeoutError(f"Inference job {job_id} did not finish within {timeout}s")
+            return remaining
+
+        def _check_timeout() -> None:
+            _remaining_timeout()
+
+        _check_timeout()
 
         def _sync_and_notify_snapshot(snapshot: InferenceJob) -> None:
             if isinstance(job, InferenceJob):
@@ -342,14 +377,22 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
                 on_status(self.get_status(job_id))
 
         # --- Try SSE stream first ---
-        sse_stream = self.stream_status(job_id)
+        sse_stream = self._iter_status_events(
+            job_id,
+            read_timeout=_remaining_timeout(),
+            deadline=deadline,
+            timeout_seconds=timeout,
+        )
         try:
             while True:
                 try:
                     event = next(sse_stream)
                 except StopIteration:
                     break
+                except JobTimeoutError:
+                    raise
                 except Exception as e:
+                    _check_timeout()
                     logger.warning(f"SSE stream ended or failed ({e}); falling back to polling")
                     break
 
@@ -370,7 +413,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             _sync_and_notify_snapshot(current_job)
             if (current_job.status or '').lower() in _TERMINAL_STATUSES:
                 return
-            time.sleep(poll_interval)
+            remaining = _remaining_timeout()
+            time.sleep(poll_interval if remaining is None else min(poll_interval, remaining))
 
     def cancel(self, job: str | InferenceJob) -> bool:
         """Cancel a running inference job.

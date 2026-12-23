@@ -110,7 +110,9 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
         self.log_model_metrics = log_model_metrics
         self._last_model_uri = None
         self._last_model_id: str | None = None
+        self._last_run_id: str | None = None
         self.last_saved_model_info = None
+        self._pending_val_registration: bool = False
         self._inferred_signature = None
         self.code_paths = code_paths
         self.additional_metadata = additional_metadata or {}
@@ -168,18 +170,24 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
         self._wait_for_pending_logging()
         return self._last_model_uri
 
-    def get_all_saved_models(self):
+    def get_all_saved_models(self, trainer: L.Trainer | None = None):
         """Get a list of all MLflow ModelInfo objects for models logged from this callback."""
         self._wait_for_pending_logging()
         if self._last_model_uri is None:
             return []
-        logger = _get_MLFlowLogger()
-        if logger is None or logger.run_id is None:
+        run_id = self._last_run_id
+        if run_id is None and trainer is not None:
+            try:
+                logger = _get_MLFlowLogger(trainer)
+                run_id = logger.run_id if logger is not None else None
+            except ValueError:
+                run_id = None
+        if run_id is None:
             _LOGGER.warning("No MLFlowLogger run_id found. Cannot retrieve saved models.")
             return []
         try:
             retrieved_logged_models = mlflow.search_logged_models(
-                filter_string=f"name = '{Path(self._last_model_uri).stem[:256]}' AND source_run_id='{logger.run_id[:64]}'",
+                filter_string=f"name = '{Path(self._last_model_uri).stem[:256]}' AND source_run_id='{run_id[:64]}'",
                 order_by=[{"field_name": "last_updated_timestamp", "ascending": False}],
                 output_format="list"
             )
@@ -381,6 +389,7 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
         """Store model info and log metadata after logging a model to MLflow."""
         self._last_model_uri = modelinfo.model_uri
         self._last_model_id = getattr(modelinfo, 'model_id', None)
+        self._last_run_id = run_id
         self.last_saved_model_info = modelinfo
         _LOGGER.debug("Model logged to MLflow with URI: %s and ID: %s", self._last_model_uri, self._last_model_id)
         if self.additional_metadata:
@@ -401,6 +410,7 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
 
     def on_fit_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         super().on_fit_start(trainer, pl_module)
+        self._pending_val_registration = False
         self._save_zero_epoch_checkpoint(trainer)
 
     def on_fit_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
@@ -417,8 +427,12 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
 
         self._update_signature(trainer)
 
-        if self.register_model_on == 'train' and self.model_name:
+        if self.model_name and (
+            self.register_model_on == 'train'
+            or (self.register_model_on == 'val' and self._pending_val_registration)
+        ):
             self.register_model(trainer)
+            self._pending_val_registration = False
 
     def on_train_start(self, trainer, pl_module):
         self._has_been_trained = True
@@ -441,8 +455,12 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
 
         self._update_signature(trainer)
 
-        if self.register_model_on == 'train' and self.model_name:
+        if self.model_name and (
+            self.register_model_on == 'train'
+            or (self.register_model_on == 'val' and self._pending_val_registration)
+        ):
             self.register_model(trainer)
+            self._pending_val_registration = False
 
     def _restore_model_uri(self, trainer: L.Trainer) -> None:
         """Restore the last model URI from the trainer's checkpoint path.
@@ -452,6 +470,7 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
         logger = _get_MLFlowLogger(trainer)
         self._last_model_uri = None
         self._last_model_id = None
+        self._last_run_id = None
         self.last_saved_model_info = None
         if logger is None:
             _LOGGER.warning("No MLFlowLogger found. Cannot restore model URI.")
@@ -475,6 +494,7 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
         # get the most recent one
         self._last_model_uri = retrieved_logged_models[0].model_uri
         self._last_model_id = getattr(retrieved_logged_models[0], 'model_id', None)
+        self._last_run_id = logger.run_id
         try:
             self.last_saved_model_info = mlflow.models.get_model_info(self._last_model_uri)
         except mlflow.exceptions.MlflowException as e:
@@ -559,8 +579,16 @@ class _BaseMLFlowModelCheckpoint(ModelCheckpoint):
         super().on_validation_end(trainer, pl_module)
 
         if self.register_model_on == 'val' and self.model_name:
-            self._update_signature(trainer)
-            self.register_model(trainer)
+            if self.log_model_at_end_only:
+                self._pending_val_registration = True
+            else:
+                self._wait_for_pending_logging()
+                if self._last_model_uri is None:
+                    self._pending_val_registration = True
+                else:
+                    self._update_signature(trainer)
+                    self.register_model(trainer)
+                    self._pending_val_registration = False
 
 
 class MLFlowPyTorchModelCheckpoint(_BaseMLFlowModelCheckpoint):

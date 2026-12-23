@@ -137,7 +137,8 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
                     model_name: str,
                     *,
                     tag: str | None = None,
-                    interval: float = 2.0) -> Generator[str, None, None]:
+                    interval: float = 2.0,
+                    read_timeout: float | None = None) -> Generator[str, None, None]:
         """Stream new log lines from the serving pod via Server-Sent Events.
 
         The generator ends when the server closes the stream with the
@@ -148,6 +149,8 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
             tag: Optional image tag of the model pod. When omitted, the server
                 defaults to the highest deployed version.
             interval: Seconds between server-side log polls (0.5 to 10.0).
+            read_timeout: Idle read timeout in seconds. Defaults to ``None``
+                (no idle read timeout).
 
         Yields:
             Each new log line as a string.
@@ -159,8 +162,14 @@ class PodLogsApi(EntityBaseApi[ModelPodLogs]):
         params: dict[str, Any] = {'interval': interval}
         if tag is not None:
             params['tag'] = tag
+        timeout = self._build_stream_timeout(read_timeout)
         try:
-            with self._stream_request('GET', self._pod_path(model_name, 'stream'), params=params) as resp:
+            with self._stream_request(
+                'GET',
+                self._pod_path(model_name, 'stream'),
+                params=params,
+                timeout=timeout,
+            ) as resp:
                 # Standard SSE framing carries the event name on ``event:`` lines;
                 # the DataMint server also embeds it inside the JSON payload, so
                 # both are honored (the payload value takes precedence).

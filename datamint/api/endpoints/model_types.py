@@ -145,7 +145,13 @@ class ModelVersion:
 
     def is_deployed(self) -> bool:
         kwargs = {'project': self._project_id} if self._project_id is not None else {}
-        return self._api._deploy_api.image_exists(self.name, **kwargs)
+        images = self._api._deploy_api.list_images(model_name=self.name, **kwargs)
+        candidate_tags = {
+            f'v{self.version}',
+            str(self.version),
+            *(alias for alias in self.aliases if alias != DEFAULT_DEPLOY_MODEL_ALIAS),
+        }
+        return any(img.get('tag') in candidate_tags for img in images)
 
     def load_model(self, device: str | None = None) -> 'DatamintModel':
         """Load this model version via the ``datamint`` MLflow flavor."""

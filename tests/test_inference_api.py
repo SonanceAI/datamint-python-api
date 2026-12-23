@@ -120,3 +120,75 @@ def test_inference_wait_updates_job_in_place_and_fetches_final_predictions(
     assert job.recent_logs == "loading\npredicting\ndone"
     assert job.predictions == [[]]
     assert "my-model" in job._repr_html_()
+
+
+def test_predict_image_sends_model_uri_for_cross_customer_reference(
+    api_config: ApiConfig,
+    api_ids,
+    make_client,
+    decoded_path,
+) -> None:
+    import json
+    from unittest.mock import patch
+
+    sent_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = decoded_path(request)
+        if request.method == "POST" and path == "/datamint/api/v1/model-inference/predict-image":
+            sent_payloads.append(json.loads(request.content))
+            return httpx.Response(202, json={"job_id": api_ids.resource_id})
+        if request.method == "GET" and path == f"/datamint/api/v1/model-inference/status/{api_ids.resource_id}":
+            return httpx.Response(
+                200,
+                json={"job_id": api_ids.resource_id, "status": "queued", "model_name": "chest-xray"},
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    with (
+        make_client(handler) as client,
+        patch("datamint.mlflow.tracking.fluent.get_active_project_id", return_value=api_ids.project_id),
+    ):
+        inference_api = InferenceApi(api_config, client=client)
+        inference_api.predict_image("hospital-a/chest-xray", resource_id=api_ids.resource_id)
+
+    assert len(sent_payloads) == 1
+    payload = sent_payloads[0]
+    assert payload["model_uri"] == "hospital-a/chest-xray"
+    assert "model_name" not in payload
+    assert "project_id" not in payload
+
+
+def test_inference_stream_disables_idle_read_timeout_and_wait_enforces_deadline(
+    api_config: ApiConfig,
+    api_ids,
+    make_client,
+    decoded_path,
+    monkeypatch,
+) -> None:
+    from datamint.entities.inferencejob import InferenceJob
+    from datamint.exceptions import JobTimeoutError
+
+    seen_timeouts: list[dict] = []
+    now = [100.0]
+    monkeypatch.setattr("datamint.api.endpoints.inference_api.time.monotonic", lambda: now[0])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_timeouts.append(dict(request.extensions.get("timeout", {})))
+        path = decoded_path(request)
+        if path == f"/datamint/api/v1/model-inference/status/{api_ids.resource_id}/stream":
+            if len(seen_timeouts) == 1:
+                return httpx.Response(200, content=b'data: {"status": "completed"}\n\n')
+            now[0] = 110.0
+            raise httpx.ReadTimeout("timed out", request=request)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    job = InferenceJob(id=api_ids.resource_id, status="pending", model_name="my-model")
+    with make_client(handler) as client:
+        inference_api = InferenceApi(api_config, client=client)
+        list(inference_api.stream_status(api_ids.resource_id))
+        with pytest.raises(JobTimeoutError):
+            inference_api.wait(job, timeout=5.0)
+
+    assert seen_timeouts[0]["read"] is None
+    assert seen_timeouts[1]["read"] == pytest.approx(5.0)

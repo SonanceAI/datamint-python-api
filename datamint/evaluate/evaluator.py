@@ -278,6 +278,13 @@ class Evaluator:
                 params=resolved.config or None,
             )
             job.wait()
+            status = (job.status or '').lower()
+            if status != 'completed':
+                detail = f": {job.error_message}" if job.error_message else ""
+                raise RuntimeError(
+                    f"Inference job {job.id} for model {resolved.display_name!r} "
+                    f"on resource {resource.id!r} ended with status {job.status!r}{detail}"
+                )
             preds = job.predictions
             predictions.append(preds[0] if preds else [])
         return predictions

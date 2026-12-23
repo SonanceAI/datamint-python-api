@@ -78,6 +78,18 @@ class ModelsApi(BaseApi):
                 raise ItemNotFoundError('Project', {'name': project})
             return str(uuid.UUID(resolved.id))
 
+    def _is_model_deployed(self, model: Model) -> bool:
+        if model._project_id is not None or self._deploy_api._project_scope(None):
+            return model.is_deployed()
+        response = self._make_request(
+            'POST', 'datamint/api/v1/model-info/get-project', json={'model_name': model.name}
+        )
+        project_ids = response.json().get('project_ids', [])
+        return any(
+            self._deploy_api.image_exists(model.name, project=pid)
+            for pid in project_ids
+        )
+
     def get_list(self,
                  only_deployed: bool = False,
                  max_results: int | None = None,
@@ -92,7 +104,11 @@ class ModelsApi(BaseApi):
                 to scope the query to that project's MLflow workspace. When ``None``
                 (and no active project/workspace is set), returns models across all projects.
         """
+        if max_results is not None and max_results <= 0:
+            return []
+
         project_id = self._resolve_project_id(project) if project is not None else None
+        effective_project_id = project_id if project_id is not None else self._workspace_project_id()
         if project_id is not None:
             from datamint.mlflow.env_utils import ensure_mlflow_configured
             from datamint.mlflow.tracking.fluent import PROJECT_WORKSPACE_PREFIX
@@ -102,24 +118,29 @@ class ModelsApi(BaseApi):
         else:
             ctx = nullcontext()
 
-        with ctx:
-            if max_results is not None:
+        if not only_deployed and max_results is not None:
+            with ctx:
                 raw_models = list(
                     self._mlflow_client.search_registered_models(max_results=max_results)
                 )
-            else:
-                raw_models = []
-                page_token = None
-                while True:
-                    page = self._mlflow_client.search_registered_models(page_token=page_token)
-                    raw_models.extend(page)
-                    page_token = page.token
-                    if not page_token:
-                        break
+            return [Model(_raw=m, _api=self, _project_id=effective_project_id) for m in raw_models]
 
-        models = [Model(_raw=m, _api=self, _project_id=project_id) for m in raw_models]
-        if only_deployed:
-            models = [m for m in models if m.is_deployed()]
+        models: list[Model] = []
+        page_token = None
+        while True:
+            with ctx:
+                page = self._mlflow_client.search_registered_models(page_token=page_token)
+            for raw_model in page:
+                model = Model(_raw=raw_model, _api=self, _project_id=effective_project_id)
+                if only_deployed and not self._is_model_deployed(model):
+                    continue
+                models.append(model)
+                if max_results is not None and len(models) >= max_results:
+                    return models
+            page_token = page.token
+            if not page_token:
+                break
+
         return models
 
     def get_all(self,
