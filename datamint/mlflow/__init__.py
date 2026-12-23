@@ -15,6 +15,7 @@ os.environ.setdefault('MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR', 'false')
 # Store reference to original function
 _original_get_tracking_uri = mlflow_utils.get_tracking_uri
 _SETUP_CALLED_SUCCESSFULLY = False
+_SETUP_IN_PROGRESS = False
 
 
 @wraps(_original_get_tracking_uri)
@@ -31,16 +32,19 @@ def _patched_get_tracking_uri(*args, **kwargs):
     Returns:
         The result of the original get_tracking_uri function.
     """
-    global _SETUP_CALLED_SUCCESSFULLY
-    if _SETUP_CALLED_SUCCESSFULLY:
+    global _SETUP_CALLED_SUCCESSFULLY, _SETUP_IN_PROGRESS
+    if _SETUP_CALLED_SUCCESSFULLY or _SETUP_IN_PROGRESS:
         return _original_get_tracking_uri(*args, **kwargs)
     if mlflow_utils.is_tracking_uri_set():
         _LOGGER.warning("MLflow tracking URI is already set before patching get_tracking_uri.")
+    _SETUP_IN_PROGRESS = True
     try:
         _SETUP_CALLED_SUCCESSFULLY = setup_mlflow_environment(set_mlflow=True)
     except Exception as e:
         _SETUP_CALLED_SUCCESSFULLY = False
         _LOGGER.error("Failed to set up MLflow environment: %s", e)
+    finally:
+        _SETUP_IN_PROGRESS = False
     ret = _original_get_tracking_uri(*args, **kwargs)
     return ret
 

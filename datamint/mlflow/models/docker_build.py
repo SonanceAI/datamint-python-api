@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -76,7 +77,8 @@ def _download_model(model_uri: str, dst_path: str) -> str:
         dst_path: Local directory to download the model files into.
 
     Returns:
-        The local path the model was downloaded to (same as ``dst_path``).
+        The local path of the downloaded model directory.  This may be
+        ``dst_path`` itself or a subdirectory of it depending on the URI form.
     """
     return mlflow.artifacts.download_artifacts(artifact_uri=model_uri, dst_path=dst_path)
 
@@ -207,13 +209,26 @@ def _generate_dockerfile(model_uri: str, output_dir: str, with_gpu: bool) -> Mod
     """
     model_dir = Path(output_dir) / _MODEL_DIR_NAME
     model_dir.mkdir(parents=True, exist_ok=True)
-    downloaded_path = Path(_download_model(model_uri, str(model_dir)))
+    # Download outside the build context first: for ``runs:/...`` and local
+    # paths MLflow returns a nested directory (e.g. ``<dst>/model``), whereas
+    # the Dockerfile expects the model files at the ``/opt/ml/model`` root.
+    with tempfile.TemporaryDirectory(prefix='datamint-model-') as staging_dir:
+        downloaded_path = Path(_download_model(model_uri, staging_dir))
+        if not downloaded_path.exists():
+            raise FileNotFoundError(
+                f"Downloaded model path does not exist: '{downloaded_path}'"
+            )
+        if not downloaded_path.is_dir():
+            raise ValueError(
+                f"Downloaded model path is not a directory: '{downloaded_path}'"
+            )
+        shutil.copytree(downloaded_path, model_dir, dirs_exist_ok=True)
 
-    mlflow_model = Model.load(downloaded_path)
-    requirements = _load_model_requirements(downloaded_path)
+    mlflow_model = Model.load(model_dir)
+    requirements = _load_model_requirements(model_dir)
     base_image = _select_base_image(requirements, with_gpu=with_gpu)
     logger.info(f"Using base image: {base_image}")
-    _sanitize_requirements_file(downloaded_path)
+    _sanitize_requirements_file(model_dir)
 
     (Path(output_dir) / _LINKED_MODELS_DIRNAME).mkdir(parents=True, exist_ok=True)
     _write_dockerignore(output_dir)

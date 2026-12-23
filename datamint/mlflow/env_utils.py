@@ -58,6 +58,25 @@ def _get_mlflowdatamint_uri() -> str | None:
     return mlflow_uri
 
 
+def _get_current_tracking_uri() -> str | None:
+    """Return the currently configured MLflow tracking URI without invoking the patch.
+
+    ``setup_mlflow_environment`` can be called from the monkey-patched
+    ``mlflow.tracking._tracking_service.utils.get_tracking_uri`` wrapper, so it
+    must not call that wrapper again (which would recurse).  Read MLflow's
+    stored URI directly instead.
+    """
+    import mlflow.tracking._tracking_service.utils as _mlflow_tracking_utils
+
+    if not _mlflow_tracking_utils.is_tracking_uri_set():
+        return None
+    tracking_uri = getattr(_mlflow_tracking_utils, '_tracking_uri', None)
+    if tracking_uri is not None:
+        return str(tracking_uri)
+    env_uri = os.getenv('MLFLOW_TRACKING_URI')
+    return env_uri or None
+
+
 def setup_mlflow_environment(overwrite: bool = False,
                              set_mlflow: bool = True) -> bool:
     """
@@ -89,10 +108,7 @@ def setup_mlflow_environment(overwrite: bool = False,
     # ``overwrite=False`` does not clobber it.
     explicit_tracking_uri: str | None = None
     if not overwrite:
-        import mlflow.tracking._tracking_service.utils as _mlflow_tracking_utils
-
-        if _mlflow_tracking_utils.is_tracking_uri_set():
-            explicit_tracking_uri = _mlflow_tracking_utils.get_tracking_uri()
+        explicit_tracking_uri = _get_current_tracking_uri()
 
     if overwrite or not os.getenv('MLFLOW_TRACKING_TOKEN'):
         os.environ['MLFLOW_TRACKING_TOKEN'] = api_key

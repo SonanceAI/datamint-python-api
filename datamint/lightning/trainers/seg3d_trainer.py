@@ -6,6 +6,11 @@ from typing import TYPE_CHECKING, Any
 from datamint.dataset import VolumeDataset
 
 from .segmentation_trainer import SegmentationTrainer
+from .transforms import (
+    build_channel_transform,
+    build_normalize_transform,
+    validate_in_channels,
+)
 
 if TYPE_CHECKING:
     from albumentations import BaseCompose
@@ -49,7 +54,7 @@ class SemanticSegmentation3DTrainer(SegmentationTrainer):
         super().__init__(**kwargs)
         self.slice_axis = slice_axis
         self.encoder_name = encoder_name
-        self.in_channels = in_channels
+        self.in_channels = validate_in_channels(in_channels)
         if isinstance(image_size, int):
             self.image_size = (image_size, image_size)
         else:
@@ -111,9 +116,10 @@ class SemanticSegmentation3DTrainer(SegmentationTrainer):
 
         return A.Compose([
             self._build_resize_transform(),
+            build_channel_transform(self.in_channels),
             A.HorizontalFlip(p=0.5),
             A.RandomBrightnessContrast(p=0.3),
-            A.Normalize(), # Imagenet stats is the default
+            build_normalize_transform(self.in_channels),
             ToTensorV2(),
         ])
 
@@ -123,6 +129,7 @@ class SemanticSegmentation3DTrainer(SegmentationTrainer):
 
         return A.Compose([
             self._build_resize_transform(),
-            A.Normalize(),
+            build_channel_transform(self.in_channels),
+            build_normalize_transform(self.in_channels),
             ToTensorV2(),
         ])

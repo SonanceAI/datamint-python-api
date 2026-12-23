@@ -19,6 +19,8 @@ from datamint.lightning.trainers.specialized.nnunet.data_export import (
 )
 
 if TYPE_CHECKING:
+    from mlflow.models.model import ModelInfo
+
     from datamint.entities import Project
 
 _LOGGER = logging.getLogger(__name__)
@@ -378,9 +380,12 @@ class NNUNetTrainer(BaseTrainer):
     def _run_prediction(self, dataset_id: int, bridge, device) -> Path | None:
         """Run nnUNet inference on the test split and write predictions to disk.
 
-        Uses ``nnUNetPredictor.predict_from_files`` on the ``imagesTs/``
-        directory written during export.  When ``fold='all'`` was used for
-        training, all five fold checkpoints are ensembled automatically.
+        Uses ``nnUNetPredictor.predict_from_files_sequential`` with explicit
+        per-case input file lists from the ``imagesTs/`` directory written
+        during export.  Passing the directory itself would make nnUNet spawn a
+        forked multiprocessing Pool, which can deadlock in a multi-threaded CUDA
+        process.  When ``fold='all'`` was used for training, all five fold
+        checkpoints are ensembled automatically.
 
         Args:
             dataset_id: nnUNet integer dataset ID.
@@ -410,8 +415,24 @@ class NNUNetTrainer(BaseTrainer):
         )
 
         pred_dir = Path(bridge.output_folder_base) / 'predictions_test'
-        pred_dir.mkdir(exist_ok=True)
-        predictor.predict_from_files(str(imagesTs_dir), str(pred_dir), save_probabilities=False)
+        pred_dir.mkdir(parents=True, exist_ok=True)
+
+        # Group channel files (``case_001_0000.nii.gz``, ...) by case so
+        # nnUNet receives an explicit list[list[str]] instead of a directory.
+        input_file_lists: dict[str, list[str]] = {}
+        for image_path in sorted(imagesTs_dir.glob('*.nii.gz')):
+            stem = image_path.name.removesuffix('.nii.gz')
+            case_id = stem
+            if len(stem) > 5 and stem[-5] == '_' and stem[-4:].isdigit():
+                case_id = stem[:-5]
+            input_file_lists.setdefault(case_id, []).append(str(image_path))
+        ordered_input_lists = [input_file_lists[k] for k in sorted(input_file_lists)]
+
+        predictor.predict_from_files_sequential(
+            ordered_input_lists,
+            str(pred_dir),
+            save_probabilities=False,
+        )
         rprint(f"[green]✓[/green] Predictions written to {pred_dir}")
         return pred_dir
 
@@ -521,8 +542,14 @@ class NNUNetTrainer(BaseTrainer):
             rprint(f"[bold]→[/bold] Starting nnUNet training (epochs={self.max_epochs}, fold={self.fold}, configuration='{self.configuration}')…")
             bridge.run_training()
             pred_dir = self._run_prediction(dataset_id, bridge, device)
-            self._build_deploy_adapter(dataset_id, bridge)
-            mlflow.register_model(f"runs:/{run_id}/nnunet_model", model_name)
+            model_info = self._build_deploy_adapter(dataset_id, bridge)
+            model_uri = getattr(model_info, 'model_uri', None)
+            if not model_uri:
+                raise RuntimeError(
+                    "Datamint model logging did not return a model URI; "
+                    "cannot register the trained nnU-Net model."
+                )
+            mlflow.register_model(model_uri, model_name)
             rprint(f"[green]✓[/green] Model registered as '[bold]{model_name}[/bold]' in MLflow registry.")
             # predictions reference the registered model, so they are uploaded only after registration
             try:
@@ -534,7 +561,7 @@ class NNUNetTrainer(BaseTrainer):
 
         return {'bridge': bridge, 'model_name': model_name}
 
-    def _build_deploy_adapter(self, dataset_id: int, bridge) -> None:
+    def _build_deploy_adapter(self, dataset_id: int, bridge) -> 'ModelInfo':
         """Assemble the nnUNet inference bundle and log it to MLflow as a pyfunc model.
 
         Copies ``nnUNetPlans.json``, ``dataset_fingerprint.json``, and
@@ -549,6 +576,10 @@ class NNUNetTrainer(BaseTrainer):
             dataset_id: nnUNet integer dataset ID.
             bridge: Trained :class:`_DatamintNNUNetTrainer` instance — provides
                 ``_best_checkpoint_path`` and ``_fold``.
+
+        Returns:
+            The :class:`~mlflow.models.model.ModelInfo` returned by model logging,
+            whose ``model_uri`` identifies the logged model for registration.
         """
         import json as _json
         import shutil
@@ -604,7 +635,7 @@ class NNUNetTrainer(BaseTrainer):
                 extra_pip_requirements.append(f'torch=={_torch_ver}')
             except _imeta.PackageNotFoundError:
                 pass
-            _datamint_flavor.log_model(
+            return _datamint_flavor.log_model(
                 datamint_model=adapter,
                 name='nnunet_model',
                 artifacts={'nnunet_bundle': str(bundle)},

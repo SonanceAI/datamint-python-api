@@ -7,6 +7,7 @@ from typing_extensions import override
 
 from ..lightning_modules import UNetPPModule
 from ..seg2d_trainer import SemanticSegmentation2DTrainer
+from ..transforms import build_channel_transform, build_normalize_transform
 
 if TYPE_CHECKING:
     from albumentations import BaseCompose
@@ -137,13 +138,13 @@ class UNetPPTrainer(SemanticSegmentation2DTrainer):
 
         return A.Compose([
             self._build_resize_transform(),
-            A.ToRGB(),
+            build_channel_transform(self.in_channels),
             A.HorizontalFlip(p=0.5),
             A.VerticalFlip(p=0.5),
             A.ElasticTransform(alpha=50, sigma=5, p=0.3),
             A.GridDistortion(num_steps=5, distort_limit=0.2, p=0.3),
             A.RandomBrightnessContrast(brightness_limit=0.2, contrast_limit=0.2, p=0.5),
-            A.Normalize(),
+            build_normalize_transform(self.in_channels),
             ToTensorV2(),
         ])
 

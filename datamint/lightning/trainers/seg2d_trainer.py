@@ -13,6 +13,11 @@ from datamint.dataset import ImageDataset, SlicedVolumeDataset
 from datamint.utils.nifti_utils import metadata_to_nifti_obj
 
 from .segmentation_trainer import SegmentationTrainer
+from .transforms import (
+    build_channel_transform,
+    build_normalize_transform,
+    validate_in_channels,
+)
 
 if TYPE_CHECKING:
     from albumentations import BaseCompose
@@ -71,7 +76,7 @@ class SemanticSegmentation2DTrainer(SegmentationTrainer):
         super().__init__(model=model,
                          trainer_kwargs=trainer_kwargs,
                          **kwargs)
-        self.in_channels = in_channels
+        self.in_channels = validate_in_channels(in_channels)
         self.encoder_name = encoder_name
         self.slice_axis: ViewPlane | int | None = slice_axis
         if isinstance(image_size, int):
@@ -298,11 +303,11 @@ class SemanticSegmentation2DTrainer(SegmentationTrainer):
     def _train_transform(self) -> BaseCompose:
         return A.Compose([
             self._build_resize_transform(),
-            A.ToRGB(),
+            build_channel_transform(self.in_channels),
             A.HorizontalFlip(p=0.5),
             A.VerticalFlip(p=0.5),
             A.RandomBrightnessContrast(p=0.5),
-            A.Normalize(),  # Imagenet stats is the default
+            build_normalize_transform(self.in_channels),
             ToTensorV2(),
         ])
 
@@ -310,7 +315,7 @@ class SemanticSegmentation2DTrainer(SegmentationTrainer):
     def _eval_transform(self) -> BaseCompose:
         return A.Compose([
             self._build_resize_transform(),
-            A.ToRGB(),
-            A.Normalize(),
+            build_channel_transform(self.in_channels),
+            build_normalize_transform(self.in_channels),
             ToTensorV2(),
         ])

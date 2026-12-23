@@ -187,6 +187,7 @@ class ClassificationModule(DatamintLightningModule):
             if self.image_size is not None:
                 transforms.append(A.Resize(*self.image_size))
             transforms.extend([
+                A.ToRGB(p=1.0),
                 A.Normalize(),
                 ToTensorV2(),
             ])

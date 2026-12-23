@@ -131,7 +131,8 @@ def test_fit_calls_pipeline_steps_in_order(trainer):
                       return_value=MagicMock(run_training=lambda: order.append('train'))), \
          patch.object(trainer, '_run_prediction',       side_effect=lambda *_: order.append('pred')), \
          patch.object(trainer, '_import_predictions',   side_effect=lambda *_: order.append('imp')), \
-         patch.object(trainer, '_build_deploy_adapter', side_effect=lambda *_: order.append('deploy')), \
+         patch.object(trainer, '_build_deploy_adapter',
+                      side_effect=lambda *_: order.append('deploy') or MagicMock(model_uri='models:/logged-model')), \
          patch('datamint.lightning.trainers.specialized.nnunet.trainer.mlflow.register_model',
                side_effect=lambda *_: order.append('register')), \
          patch.object(trainer, '_start_mlflow_run'):

@@ -227,10 +227,27 @@ class BaseApi:
         connection shutdown timeouts in long-running processes (notably notebooks).
         Reusing a single session keeps connections healthy and avoids excessive churn.
         """
-        if self._aiohttp_session is not None and not self._aiohttp_session.closed:
-            return self._aiohttp_session
+        self._ensure_client_fresh()
 
-        # (Re)create connector and session
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        session = self._aiohttp_session
+        if session is not None and not session.closed:
+            session_loop = getattr(session, '_loop', None)
+            if (
+                session_loop is not None
+                and not session_loop.is_closed()
+                and (running_loop is None or session_loop is running_loop)
+            ):
+                return session
+            logger.debug(
+                "Discarding cached aiohttp session bound to a closed or different event loop."
+            )
+
+        # (Re)create connector and session bound to the current event loop.
         self._aiohttp_connector = self._create_aiohttp_connector(force_close=False)
         timeout = aiohttp.ClientTimeout(total=self.config.timeout)
         self._aiohttp_session = aiohttp.ClientSession(connector=self._aiohttp_connector, timeout=timeout)
@@ -256,23 +273,46 @@ class BaseApi:
         This is best-effort; in environments with a running loop we rely on
         `nest_asyncio` (enabled via `ensure_asyncio_loop`) to allow nested runs.
         """
-        if self._aiohttp_session is None or self._aiohttp_session.closed:
+        session = self._aiohttp_session
+        if session is None or session.closed:
+            self._aiohttp_session = None
+            self._aiohttp_connector = None
+            return
+
+        session_loop = getattr(session, '_loop', None)
+        if session_loop is not None and session_loop.is_closed():
+            # The session belongs to an event loop that has already been
+            # closed; it can no longer be awaited, so just drop references.
+            self._aiohttp_session = None
+            self._aiohttp_connector = None
             return
 
         ensure_asyncio_loop()
         try:
-            loop = asyncio.get_event_loop()
+            running_loop = asyncio.get_running_loop()
         except RuntimeError:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+            running_loop = None
+
+        loop = session_loop or running_loop
+        if loop is None:
+            try:
+                loop = asyncio.get_event_loop()
+            except RuntimeError:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
 
         try:
-            loop.run_until_complete(self._aiohttp_session.close())
+            if running_loop is loop:
+                # We're on the session's running loop, so schedule the close.
+                self._pending_close_task = loop.create_task(session.close())
+                self._pending_close_task.add_done_callback(lambda _: setattr(self, '_pending_close_task', None))
+            else:
+                loop.run_until_complete(session.close())
         except RuntimeError:
             # If we're in an environment where the loop is running and not patched,
             # fall back to scheduling the close.
             try:
-                self._pending_close_task = loop.create_task(self._aiohttp_session.close())
+                self._pending_close_task = loop.create_task(session.close())
                 self._pending_close_task.add_done_callback(lambda _: setattr(self, '_pending_close_task', None))
             except Exception as e:
                 logger.info(f"Unable to schedule aiohttp session close: {e}")
@@ -674,6 +714,8 @@ class BaseApi:
                 ),
                 caller=find_caller_location(),
             )
+
+        self._ensure_client_fresh()
 
         if data_factory is not None and 'data' in kwargs:
             raise ValueError("Pass either 'data' or 'data_factory', not both.")

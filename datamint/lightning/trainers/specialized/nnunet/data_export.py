@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
 
 import nibabel as nib
@@ -67,6 +68,71 @@ class DatamintToNNUNetExporter:
         _LOGGER.debug("Exported image %s → %s", resource.id, out_path)
         return out_path
 
+    @staticmethod
+    def _normalize_class_map(class_map) -> dict[int, str]:
+        """Normalize an annotation ``class_map`` to ``{int_label: class_name}``."""
+        if not isinstance(class_map, Mapping) or not class_map:
+            return {}
+        normalized: dict[int, str] = {}
+        for raw_idx, raw_name in class_map.items():
+            try:
+                idx = int(raw_idx)
+            except (TypeError, ValueError):
+                continue
+            if raw_name is None:
+                continue
+            normalized[idx] = str(raw_name)
+        return normalized
+
+    def _resolve_binary_class_index(
+        self,
+        seg,
+        name_to_idx: dict[str, int] | None,
+        nonzero_values: set[int] | None = None,
+    ) -> int | None:
+        """Determine the integer label for a binary segmentation annotation."""
+        identifier = getattr(seg, 'identifier', None)
+        seg_class_map = self._normalize_class_map(getattr(seg, 'class_map', None))
+
+        if seg_class_map:
+            if isinstance(identifier, str) and identifier:
+                matching = [
+                    idx for idx, name in seg_class_map.items()
+                    if name == identifier
+                ]
+                if matching:
+                    return matching[0]
+            if len(seg_class_map) == 1:
+                idx = next(iter(seg_class_map))
+                if idx <= 0:
+                    raise ValueError(
+                        f"Segmentation annotation class_map maps class {seg_class_map[idx]!r} "
+                        f"to non-foreground label {idx}."
+                    )
+                return idx
+            if nonzero_values is not None and nonzero_values.issubset(set(seg_class_map)):
+                # A multi-class annotation whose visible labels already use the
+                # declared class indices (e.g. only class 1 is present in this
+                # volume) must be kept as-is rather than mistaken for a binary
+                # mask.
+                return None
+
+        if name_to_idx is not None:
+            if isinstance(identifier, str) and identifier in name_to_idx:
+                idx = int(name_to_idx[identifier])
+                if idx <= 0:
+                    raise ValueError(
+                        f"Segmentation class {identifier!r} maps to non-foreground label {idx}."
+                    )
+                return idx
+            raise ValueError(
+                "Cannot assign a class label to a binary segmentation annotation: "
+                f"identifier={identifier!r} is missing or not in the declared class map "
+                f"{sorted(name_to_idx)}."
+            )
+
+        return None
+
     def _merge_segmentations(
         self,
         segs,
@@ -75,9 +141,10 @@ class DatamintToNNUNetExporter:
         """Merge N segmentation masks into one int32 label map.
 
         Datamint returns annotations as per-class binary masks (0/1) where the
-        class name is stored in ``ann.identifier``.  When ``name_to_idx`` is
-        provided, each binary mask is scaled by its class index so the merged
-        output contains the correct integer labels (e.g., aorta=1, liver=6).
+        class name is stored in ``ann.identifier`` and/or ``ann.class_map``.
+        Binary masks are scaled by their class index using ``ann.class_map``
+        when present, otherwise via ``name_to_idx``, so the merged output
+        contains the correct integer labels (e.g., aorta=1, liver=6).
 
         If an annotation already contains class-valued data (values > 1), it is
         used as-is so multi-class NIfTIs uploaded directly are also handled.
@@ -89,8 +156,9 @@ class DatamintToNNUNetExporter:
         Args:
             segs: Sequence of annotation objects.
             name_to_idx: Mapping ``{class_name: class_index}`` used to scale
-                binary masks to their correct integer class value.  When
-                ``None`` the raw data is used unchanged.
+                binary masks whose annotation has no explicit ``class_map``.
+                When ``None`` and no annotation class map is present, raw data
+                is used unchanged.
 
         Returns:
             Merged ``np.ndarray`` of shape ``(H, W, D)`` and dtype ``int32``.
@@ -105,10 +173,12 @@ class DatamintToNNUNetExporter:
 
             # Binary mask (values in {0, 1}): scale by the class index so the
             # merged output encodes the correct integer label value.
-            if name_to_idx is not None and set(np.unique(arr)).issubset({0, 1}):
-                identifier = getattr(seg, 'identifier', None)
-                if identifier and identifier in name_to_idx:
-                    arr = arr * name_to_idx[identifier]
+            unique_values = {int(value) for value in np.unique(arr).tolist()}
+            if unique_values.issubset({0, 1}):
+                nonzero_values = {value for value in unique_values if value != 0}
+                class_index = self._resolve_binary_class_index(seg, name_to_idx, nonzero_values)
+                if class_index is not None:
+                    arr = arr * class_index
 
             arrays.append(arr)
 
@@ -170,8 +240,18 @@ class DatamintToNNUNetExporter:
         # affine is stored in the header, not via ArrayProxy — safe to read directly.
         affine = ref_nifti.affine
 
-        name_to_idx = {name: idx for idx, name in class_map.items()}
+        name_to_idx = {name: int(idx) for idx, name in class_map.items()}
         merged = self._merge_segmentations(annotations, name_to_idx)
+
+        declared_labels = {0} | {int(idx) for idx in class_map}
+        merged_labels = {int(value) for value in np.unique(merged).tolist()}
+        undeclared_labels = sorted(merged_labels - declared_labels)
+        if undeclared_labels:
+            raise ValueError(
+                f"Resource '{resource.id}' merged segmentation contains undeclared "
+                f"label(s) {undeclared_labels}; declared labels are "
+                f"{sorted(declared_labels)}."
+            )
 
         out_dir = self.dataset_dir / 'labelsTr'
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -264,9 +344,11 @@ class DatamintToNNUNetExporter:
             train_annotations[resource.id] = annotations
             for ann in annotations:
                 # Prefer explicit class_map (int→name) if present.
-                class_map_attr = getattr(ann, 'class_map', None)
-                if class_map_attr:
-                    global_class_map.update(class_map_attr)
+                ann_class_map = self._normalize_class_map(
+                    getattr(ann, 'class_map', None)
+                )
+                if ann_class_map:
+                    global_class_map.update(ann_class_map)
                 else:
                     # Fallback: Datamint returns per-class binary masks where
                     # the class name lives in ann.identifier.  Assign the next

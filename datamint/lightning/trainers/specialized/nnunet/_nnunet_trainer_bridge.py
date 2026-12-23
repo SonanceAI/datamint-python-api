@@ -130,16 +130,29 @@ class _DatamintNNUNetTrainer(nnUNetTrainer):
             )
             return
 
-        for class_name, metrics in summary.get('mean', {}).items():
+        labels = self.dataset_json.get('labels', {}) if isinstance(self.dataset_json, dict) else {}
+        index_to_name = {
+            str(index): str(name)
+            for name, index in labels.items()
+        } if isinstance(labels, dict) else {}
+
+        for label_key, metrics in (summary.get('mean') or {}).items():
+            if not isinstance(metrics, dict):
+                continue
             dice = metrics.get('Dice')
             if dice is not None:
+                class_name = index_to_name.get(str(label_key), str(label_key))
                 mlflow.log_metric(
                     f'val/dice_{class_name}', float(dice), step=self.current_epoch
                 )
 
         foreground_mean = summary.get('foreground_mean')
-        if foreground_mean is not None:
-            mlflow.log_metric('val/dice_mean', float(foreground_mean), step=self.current_epoch)
+        if isinstance(foreground_mean, dict):
+            foreground_dice = foreground_mean.get('Dice')
+        else:
+            foreground_dice = foreground_mean
+        if foreground_dice is not None:
+            mlflow.log_metric('val/dice_mean', float(foreground_dice), step=self.current_epoch)
 
     def perform_actual_validation(self, save_probabilities: bool = False) -> None:
         """Run nnUNet validation, then log per-class Dice to MLflow."""
