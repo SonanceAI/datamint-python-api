@@ -213,6 +213,7 @@ class SegmentationModule(DatamintLightningModule):
         import numpy as np
 
         from datamint.entities.annotations import ImageSegmentation
+        from datamint.lightning.trainers.transforms import EnsureRGB
         from datamint.utils.uncertainty import segmentation_uncertainty
 
         transform = self.transform
@@ -221,7 +222,7 @@ class SegmentationModule(DatamintLightningModule):
             if self.image_size is not None:
                 transforms.append(A.Resize(*self.image_size))
             transforms.extend([
-                A.ToRGB(),
+                EnsureRGB(),
                 A.Normalize(),
                 ToTensorV2(),
             ])

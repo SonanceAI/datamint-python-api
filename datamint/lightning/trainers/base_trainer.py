@@ -323,7 +323,18 @@ class BaseTrainer(ABC):
 
                 # 7. Test
                 _LOGGER.info("Starting test...")
-                test_results = self._lightning_trainer.test(datamodule=self.datamodule)
+                ckpt_cb = self._lightning_trainer.checkpoint_callback
+                best_ckpt = getattr(ckpt_cb, "best_model_path", "") or None
+                if best_ckpt is not None:
+                    test_results = self._lightning_trainer.test(
+                        datamodule=self.datamodule,
+                        ckpt_path=best_ckpt,
+                    )
+                else:
+                    test_results = self._lightning_trainer.test(
+                        self.model,
+                        datamodule=self.datamodule,
+                    )
 
                 # 8. Build deploy adapter (only needed when the model is not already a DatamintModel)
                 adapter = None

@@ -179,6 +179,7 @@ class ClassificationModule(DatamintLightningModule):
                 uncertainty score (see :mod:`datamint.utils.uncertainty`) and attach
                 it as ``uncertainty`` on each returned annotation.
         """
+        from datamint.lightning.trainers.transforms import EnsureRGB
         from datamint.utils.uncertainty import categorical_entropy
 
         transform = self.transform
@@ -187,7 +188,7 @@ class ClassificationModule(DatamintLightningModule):
             if self.image_size is not None:
                 transforms.append(A.Resize(*self.image_size))
             transforms.extend([
-                A.ToRGB(p=1.0),
+                EnsureRGB(p=1.0),
                 A.Normalize(),
                 ToTensorV2(),
             ])

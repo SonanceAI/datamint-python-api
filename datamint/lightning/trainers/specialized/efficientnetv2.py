@@ -47,9 +47,11 @@ class EfficientNetV2Trainer(ImageClassificationTrainer):
         import albumentations as A
         from albumentations.pytorch import ToTensorV2
 
+        from datamint.lightning.trainers.transforms import EnsureRGB
+
         return A.Compose([
             self._build_resize_transform(),
-            A.ToRGB(),
+            EnsureRGB(),
             A.HorizontalFlip(p=0.5),
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1, p=0.5),
             A.Normalize(),

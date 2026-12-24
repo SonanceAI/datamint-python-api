@@ -217,9 +217,9 @@ def _check_inference(
     try:
         from mlflow.models import infer_signature
 
-        from datamint.mlflow.flavors.datamint_flavor import _process_input_example
+        from datamint.mlflow.flavors.datamint_flavor import _default_datamint_params
 
-        _, params_example = _process_input_example(None)
+        params_example = _default_datamint_params()
         serialized_input = [_serialize_for_signature(r, exclude_defaults=True) for r in sample]
         serialized_output = (
             [

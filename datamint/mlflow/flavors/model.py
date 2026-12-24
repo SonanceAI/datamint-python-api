@@ -727,3 +727,12 @@ class _DatamintModelWrapper(BaseDatamintModel):
     @override
     def predict_default(self, model_input: list[BaseResource], **kwargs: Any) -> PredictionResult:
         return self.another_model.predict_default(model_input, **kwargs)
+
+
+# MLflow's runtime signature inference inspects `predict.__annotations__['return']`
+# and logs an info message because `Annotation.frame_ranges` uses `tuple[int, int]`,
+# falling back to `AnyType`. Removing the runtime return annotation lets MLflow
+# default the output schema to `AnyType` silently while preserving static typing
+# (`-> PredictionResult`) for type checkers and IDEs.
+BaseDatamintModel.predict.__annotations__.pop("return", None)
+_DatamintModelWrapper.predict.__annotations__.pop("return", None)

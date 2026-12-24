@@ -136,6 +136,8 @@ class YOLOXTrainer(DetectionTrainer):
         import albumentations as A
         from albumentations.pytorch import ToTensorV2
 
+        from datamint.lightning.trainers.transforms import EnsureRGB
+
         bbox_params = A.BboxParams(
             format='pascal_voc',
             label_fields=['labels'],
@@ -144,7 +146,7 @@ class YOLOXTrainer(DetectionTrainer):
         )
         return A.Compose([
             A.Resize(self.image_size[0], self.image_size[1]),
-            A.ToRGB(),
+            EnsureRGB(),
             A.HorizontalFlip(p=0.5),
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.0, p=0.5),
             A.Normalize(),
@@ -155,6 +157,8 @@ class YOLOXTrainer(DetectionTrainer):
         import albumentations as A
         from albumentations.pytorch import ToTensorV2
 
+        from datamint.lightning.trainers.transforms import EnsureRGB
+
         bbox_params = A.BboxParams(
             format='pascal_voc',
             label_fields=['labels'],
@@ -163,7 +167,7 @@ class YOLOXTrainer(DetectionTrainer):
         )
         return A.Compose([
             A.Resize(self.image_size[0], self.image_size[1]),
-            A.ToRGB(),
+            EnsureRGB(),
             A.Normalize(),
             ToTensorV2(),
         ], bbox_params=bbox_params)

@@ -11,6 +11,7 @@ from .env_utils import ensure_mlflow_configured, setup_mlflow_environment
 _LOGGER = logging.getLogger(__name__)
 
 os.environ.setdefault('MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR', 'false')
+os.environ.setdefault('MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT', 'true')
 
 # Store reference to original function
 _original_get_tracking_uri = mlflow_utils.get_tracking_uri

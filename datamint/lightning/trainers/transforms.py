@@ -1,7 +1,20 @@
 """Shared Albumentations channel-handling helpers for trainers."""
 from __future__ import annotations
 
+from typing import Any
+
 import albumentations as A
+import numpy as np
+from albucore import is_rgb_image
+
+
+class EnsureRGB(A.ToRGB):
+    """Convert grayscale images to RGB without warning when already RGB."""
+
+    def apply(self, img: np.ndarray, **params: Any) -> np.ndarray:
+        if is_rgb_image(img):
+            return np.ascontiguousarray(img)
+        return super().apply(img, **params)
 
 
 def validate_in_channels(in_channels: int) -> int:
@@ -22,7 +35,7 @@ def build_channel_transform(in_channels: int) -> A.BasicTransform:
     if in_channels == 1:
         return A.ToGray(num_output_channels=1, p=1.0)
     if in_channels == 3:
-        return A.ToRGB(p=1.0)
+        return EnsureRGB(p=1.0)
     return A.NoOp()
 
 

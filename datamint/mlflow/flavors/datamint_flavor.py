@@ -9,7 +9,9 @@ import mlflow
 import torch
 from mlflow import pyfunc
 from mlflow.models import Model, ModelInputExample, ModelSignature
+from mlflow.models.model import MLMODEL_FILE_NAME
 from mlflow.pytorch import pickle_module as mlflow_pytorch_pickle_module
+from mlflow.types.utils import _infer_param_schema
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
@@ -69,32 +71,40 @@ logger = logging.getLogger(__name__)
 FLAVOR_NAME = 'datamint'
 
 
-def _process_input_example(
-    input_example: ModelInputExample | None,
-    extra_params: dict[str, Any] | None = None,
-) -> tuple[ModelInputExample, dict[str, Any]]:
-    datamint_params = {
+def _default_datamint_params(extra_params: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
         'mode': 'default',
         'model_name': 'undefined_model_name',
         'log_predictions': False,
         **(extra_params or {}),
     }
-    if input_example is None:
-        import datetime
 
-        input_resource = {
-            'id': 'model_id',
-            'storage': 'DicomResource',
-            'filename': 'file.dcm',
-            'location': 'private/location',
-            'mimetype': 'application/dicom',
-            'size': 14724562,
-            'status': 'inbox',
-            'created_at': datetime.datetime.now().isoformat(),
-            'created_by': 'user@mail.com',
-            'modality': 'CT'
-        }
-        return [input_resource], datamint_params
+
+def _attach_default_params_to_signature(
+    mlflow_model: Model,
+    path: str | Path,
+    extra_params: dict[str, Any] | None = None,
+) -> None:
+    """Attach default Datamint params to the saved model's signature when absent.
+
+    MLflow infers ``inputs`` and ``outputs`` from ``predict`` type hints and
+    warns (and overrides) if a caller-provided ``signature`` differs from the
+    inferred one. Setting ``params`` after ``mlflow.pyfunc.save_model`` keeps
+    both the in-memory ``mlflow_model`` and the persisted ``MLmodel`` file in
+    sync without synthesizing a fake ``input_example``.
+    """
+    if mlflow_model.signature is not None and mlflow_model.signature.params is None:
+        mlflow_model.signature.params = _infer_param_schema(_default_datamint_params(extra_params))
+        mlflow_model.save(str(Path(path) / MLMODEL_FILE_NAME))
+
+
+def _process_input_example(
+    input_example: ModelInputExample | None,
+    extra_params: dict[str, Any] | None = None,
+) -> tuple[ModelInputExample, dict[str, Any]] | None:
+    if input_example is None:
+        return None
+    datamint_params = _default_datamint_params(extra_params)
     if not isinstance(input_example, tuple):
         return (input_example, datamint_params)
     data_example, params_example = input_example
@@ -466,7 +476,6 @@ def save_model(datamint_model: BaseDatamintModel,
         if hasattr(datamint_model, '_clear_linked_models_cache'):
             datamint_model._clear_linked_models_cache()
 
-        # signature = _process_signature(signature, datamint_model)
         try:
             input_example = _process_input_example(input_example, extra_params)
         except Exception as e:
@@ -526,6 +535,7 @@ def save_model(datamint_model: BaseDatamintModel,
                     datamint_model.__class__.__name__,
                 )
                 result = mlflow.pyfunc.save_model(**pyfunc_kwargs)
+            _attach_default_params_to_signature(mlflow_model, path, extra_params)
             _drop_notebook_requirements(path)
             return result
 
@@ -543,6 +553,7 @@ def save_model(datamint_model: BaseDatamintModel,
 
         logger.debug(f'Saving PyFunc model for model {datamint_model.__class__.__name__}...')
         result = mlflow.pyfunc.save_model(**pyfunc_kwargs)
+        _attach_default_params_to_signature(mlflow_model, path, extra_params)
         _drop_notebook_requirements(path)
         return result
     finally:

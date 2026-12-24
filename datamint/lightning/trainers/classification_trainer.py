@@ -135,9 +135,11 @@ class ImageClassificationTrainer(ClassificationTrainer):
         import albumentations as A
         from albumentations.pytorch import ToTensorV2
 
+        from datamint.lightning.trainers.transforms import EnsureRGB
+
         return A.Compose([
             self._build_resize_transform(),
-            A.ToRGB(),
+            EnsureRGB(),
             A.HorizontalFlip(p=0.5),
             A.RandomBrightnessContrast(p=0.3),
             A.Normalize(),
@@ -148,9 +150,11 @@ class ImageClassificationTrainer(ClassificationTrainer):
         import albumentations as A
         from albumentations.pytorch import ToTensorV2
 
+        from datamint.lightning.trainers.transforms import EnsureRGB
+
         return A.Compose([
             self._build_resize_transform(),
-            A.ToRGB(),
+            EnsureRGB(),
             A.Normalize(),
             ToTensorV2(),
         ])
