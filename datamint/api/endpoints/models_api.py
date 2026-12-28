@@ -67,6 +67,58 @@ class ModelsApi(BaseApi):
             return workspace.removeprefix(PROJECT_WORKSPACE_PREFIX)
         return None
 
+    @staticmethod
+    def _extract_workspace_project_id(raw_entity) -> str | None:
+        """Extract project id from an MLflow entity's workspace attribute, if present."""
+        from datamint.mlflow.tracking.fluent import PROJECT_WORKSPACE_PREFIX
+
+        workspace = getattr(raw_entity, 'workspace', None)
+        if isinstance(workspace, str) and workspace.startswith(PROJECT_WORKSPACE_PREFIX):
+            return workspace.removeprefix(PROJECT_WORKSPACE_PREFIX)
+        return None
+
+    @staticmethod
+    def _canonical_project_id(project_id: str) -> str:
+        try:
+            return str(uuid.UUID(project_id))
+        except ValueError:
+            return project_id
+
+    def _get_project_ids(self, model_name: str, customer_id: str | None = None) -> list[str]:
+        payload = {'model_name': model_name}
+        if customer_id is not None:
+            payload['customer_id'] = customer_id
+        response = self._make_request('POST', 'datamint/api/v1/model-info/get-project', json=payload)
+        return response.json().get('project_ids', [])
+
+    def _resolve_model_project_id(self, model_name: str) -> str | None:
+        """Resolve the owning project ID for *model_name* via the backend.
+
+        Returns the single owning project ID when unambiguous. If the model name
+        exists in multiple projects, uses the ambient active project/workspace if
+        it matches one of them; otherwise raises :class:`ValueError`. Returns
+        ``None`` if no project is associated with *model_name*.
+        """
+        from datamint.mlflow.store_utils import resolve_project_id
+
+        project_ids = [self._canonical_project_id(pid) for pid in self._get_project_ids(model_name)]
+        if not project_ids:
+            return None
+        if len(project_ids) == 1:
+            return project_ids[0]
+
+        ambient = resolve_project_id(None, required=False)
+        if ambient is not None:
+            canonical_ambient = self._canonical_project_id(ambient)
+            if canonical_ambient in project_ids:
+                return canonical_ambient
+
+        raise ValueError(
+            f"Model {model_name!r} exists in multiple projects ({', '.join(project_ids)}). "
+            "Specify the project via `api.models.get_all(project=...)`, "
+            "`api.models.get_by_name(..., project=...)`, or `datamint.select_project()`."
+        )
+
     def _resolve_project_id(self, project: 'str | Project') -> str:
         if not isinstance(project, str):
             return str(uuid.UUID(project.id))
@@ -81,10 +133,9 @@ class ModelsApi(BaseApi):
     def _is_model_deployed(self, model: Model) -> bool:
         if model._project_id is not None or self._deploy_api._project_scope(None):
             return model.is_deployed()
-        response = self._make_request(
-            'POST', 'datamint/api/v1/model-info/get-project', json={'model_name': model.name}
-        )
-        project_ids = response.json().get('project_ids', [])
+        project_ids = [self._canonical_project_id(pid) for pid in self._get_project_ids(model.name)]
+        if len(project_ids) == 1:
+            model._project_id = project_ids[0]
         return any(
             self._deploy_api.image_exists(model.name, project=pid)
             for pid in project_ids
@@ -107,8 +158,12 @@ class ModelsApi(BaseApi):
         if max_results is not None and max_results <= 0:
             return []
 
+        from datamint.mlflow.store_utils import resolve_project_id
+
         project_id = self._resolve_project_id(project) if project is not None else None
-        effective_project_id = project_id if project_id is not None else self._workspace_project_id()
+        effective_project_id = (
+            project_id if project_id is not None else resolve_project_id(None, required=False)
+        )
         if project_id is not None:
             from datamint.mlflow.env_utils import ensure_mlflow_configured
             from datamint.mlflow.tracking.fluent import PROJECT_WORKSPACE_PREFIX
@@ -123,7 +178,14 @@ class ModelsApi(BaseApi):
                 raw_models = list(
                     self._mlflow_client.search_registered_models(max_results=max_results)
                 )
-            return [Model(_raw=m, _api=self, _project_id=effective_project_id) for m in raw_models]
+            return [
+                Model(
+                    _raw=m,
+                    _api=self,
+                    _project_id=effective_project_id or self._extract_workspace_project_id(m),
+                )
+                for m in raw_models
+            ]
 
         models: list[Model] = []
         page_token = None
@@ -131,7 +193,11 @@ class ModelsApi(BaseApi):
             with ctx:
                 page = self._mlflow_client.search_registered_models(page_token=page_token)
             for raw_model in page:
-                model = Model(_raw=raw_model, _api=self, _project_id=effective_project_id)
+                model = Model(
+                    _raw=raw_model,
+                    _api=self,
+                    _project_id=effective_project_id or self._extract_workspace_project_id(raw_model),
+                )
                 if only_deployed and not self._is_model_deployed(model):
                     continue
                 models.append(model)
@@ -150,15 +216,53 @@ class ModelsApi(BaseApi):
         """Alias for :meth:`get_list`, kept for backwards compatibility with existing call sites."""
         return self.get_list(only_deployed=only_deployed, max_results=max_results, project=project)
 
-    def get_by_name(self, name: str) -> Model | None:
-        """Get a registered model by name, or ``None`` if it does not exist."""
+    def get_by_name(self, name: str, project: 'str | Project | None' = None) -> Model | None:
+        """Get a registered model by name, or ``None`` if it does not exist.
+
+        Args:
+            name: Name of the registered model.
+            project: Optional project (UUID, name, or :class:`~datamint.entities.project.Project`)
+                to scope the lookup. When omitted and no active project/workspace is
+                set, the model's owning project is resolved automatically when unique.
+        """
+        from datamint.mlflow.store_utils import resolve_project_id
+
+        explicit_project_id = self._resolve_project_id(project) if project is not None else None
+        if explicit_project_id is not None:
+            from datamint.mlflow.env_utils import ensure_mlflow_configured
+            from datamint.mlflow.tracking.fluent import PROJECT_WORKSPACE_PREFIX
+
+            ensure_mlflow_configured()
+            ctx = WorkspaceContext(f"{PROJECT_WORKSPACE_PREFIX}{explicit_project_id}")
+            effective_project_id: str | None = explicit_project_id
+        else:
+            ambient_project_id = resolve_project_id(None, required=False)
+            if ambient_project_id is not None:
+                ctx = nullcontext()
+                effective_project_id = ambient_project_id
+            else:
+                resolved_project_id = self._resolve_model_project_id(name)
+                if resolved_project_id is None:
+                    return None
+                from datamint.mlflow.env_utils import ensure_mlflow_configured
+                from datamint.mlflow.tracking.fluent import PROJECT_WORKSPACE_PREFIX
+
+                ensure_mlflow_configured()
+                ctx = WorkspaceContext(f"{PROJECT_WORKSPACE_PREFIX}{resolved_project_id}")
+                effective_project_id = resolved_project_id
+
         try:
-            raw_model = self._mlflow_client.get_registered_model(name)
+            with ctx:
+                raw_model = self._mlflow_client.get_registered_model(name)
         except mlflow.exceptions.MlflowException as e:
             if e.error_code == 'RESOURCE_DOES_NOT_EXIST':
                 return None
             raise
-        return Model(_raw=raw_model, _api=self, _project_id=self._workspace_project_id())
+        return Model(
+            _raw=raw_model,
+            _api=self,
+            _project_id=effective_project_id or self._extract_workspace_project_id(raw_model),
+        )
 
     def get_deployed_model_info(self, project: 'str | Project', model_name: str) -> dict:
         """Get info about a model's deployed image for a specific project.
@@ -182,14 +286,14 @@ class ModelsApi(BaseApi):
             model_name: Name of the registered model.
             customer_id: Optional customer ID to scope the lookup.
         """
-        payload = {'model_name': model_name}
-        if customer_id is not None:
-            payload['customer_id'] = customer_id
-        response = self._make_request('POST', 'datamint/api/v1/model-info/get-project', json=payload)
-        project_ids = response.json().get('project_ids', [])
+        project_ids = self._get_project_ids(model_name, customer_id=customer_id)
         return [self.projects_api.get_by_id(pid) for pid in project_ids]
 
-    def create(self, name: str, description: str | None = None, exists_ok: bool = True) -> Model:
+    def create(self,
+               name: str,
+               description: str | None = None,
+               exists_ok: bool = True,
+               project: 'str | Project | None' = None) -> Model:
         """Create a new registered model.
 
         Args:
@@ -197,14 +301,36 @@ class ModelsApi(BaseApi):
             description: Optional description.
             exists_ok: If ``True`` (default), return the existing model instead of
                 raising when a model with this name already exists.
+            project: Optional project (UUID, name, or :class:`~datamint.entities.project.Project`)
+                to scope creation. Defaults to the active project/workspace.
         """
+        from datamint.mlflow.store_utils import resolve_project_id
+
+        project_id = self._resolve_project_id(project) if project is not None else None
+        effective_project_id = (
+            project_id if project_id is not None else resolve_project_id(None, required=False)
+        )
+        if project_id is not None:
+            from datamint.mlflow.env_utils import ensure_mlflow_configured
+            from datamint.mlflow.tracking.fluent import PROJECT_WORKSPACE_PREFIX
+
+            ensure_mlflow_configured()
+            ctx = WorkspaceContext(f"{PROJECT_WORKSPACE_PREFIX}{project_id}")
+        else:
+            ctx = nullcontext()
+
         try:
-            raw_model = self._mlflow_client.create_registered_model(name, description=description)
+            with ctx:
+                raw_model = self._mlflow_client.create_registered_model(name, description=description)
         except mlflow.exceptions.MlflowException as e:
             if exists_ok and e.error_code == 'RESOURCE_ALREADY_EXISTS':
-                return self.get_by_name(name)
+                return self.get_by_name(name, project=project)
             raise
-        return Model(_raw=raw_model, _api=self, _project_id=self._workspace_project_id())
+        return Model(
+            _raw=raw_model,
+            _api=self,
+            _project_id=effective_project_id or self._extract_workspace_project_id(raw_model),
+        )
 
     def delete_model_version(self, name: str, version: str | int) -> None:
         """Delete a single model version.
@@ -299,17 +425,18 @@ class ModelsApi(BaseApi):
 
         source_version = self._resolve_version(model, version, alias)
 
-        model_info = mlflow.models.get_model_info(source_version.source)
-        if FLAVOR_NAME not in model_info.flavors:
-            raise ValueError(
-                f"Model {source_version.name!r} version {source_version.version!r} was not logged "
-                f"with the 'datamint' MLflow flavor; clone_model() only supports datamint-flavor models."
-            )
+        with source_version._workspace_context():
+            model_info = mlflow.models.get_model_info(source_version.source)
+            if FLAVOR_NAME not in model_info.flavors:
+                raise ValueError(
+                    f"Model {source_version.name!r} version {source_version.version!r} was not logged "
+                    f"with the 'datamint' MLflow flavor; clone_model() only supports datamint-flavor models."
+                )
 
-        task_type = source_version.get_task_type()
-        supported_modes = source_version.get_supported_modes()
-        annotation_specs = source_version.get_annotation_specs()
-        loaded_model = datamint_flavor.load_model(source_version.source)
+            task_type = source_version.get_task_type()
+            supported_modes = source_version.get_supported_modes()
+            annotation_specs = source_version.get_annotation_specs()
+            loaded_model = datamint_flavor.load_model(source_version.source)
 
         target_name = target_model_name or source_version.name
 

@@ -29,10 +29,19 @@ class ModelVersion:
     _api: 'ModelsApi'
     _project_id: str | None = None
 
-    def _workspace_context(self):
+    def _resolve_project_id(self) -> str | None:
         if self._project_id is None:
+            self._project_id = (
+                self._api._extract_workspace_project_id(self._raw)
+                or self._api._resolve_model_project_id(self.name)
+            )
+        return self._project_id
+
+    def _workspace_context(self):
+        project_id = self._resolve_project_id()
+        if project_id is None:
             return nullcontext()
-        return WorkspaceContext(f"proj-{self._project_id}")
+        return WorkspaceContext(f"proj-{project_id}")
 
     def _get_display_fields(self) -> list[tuple[str, str]]:
         """Collect non-empty fields for display purposes."""
@@ -144,7 +153,8 @@ class ModelVersion:
         return {m.key: m.value for m in logged_model.metrics}
 
     def is_deployed(self) -> bool:
-        kwargs = {'project': self._project_id} if self._project_id is not None else {}
+        project_id = self._resolve_project_id()
+        kwargs = {'project': project_id} if project_id is not None else {}
         images = self._api._deploy_api.list_images(model_name=self.name, **kwargs)
         candidate_tags = {
             f'v{self.version}',
@@ -211,10 +221,19 @@ class Model:
     def tags(self) -> dict[str, str]:
         return self._raw.tags
 
-    def _workspace_context(self):
+    def _resolve_project_id(self) -> str | None:
         if self._project_id is None:
+            self._project_id = (
+                self._api._extract_workspace_project_id(self._raw)
+                or self._api._resolve_model_project_id(self.name)
+            )
+        return self._project_id
+
+    def _workspace_context(self):
+        project_id = self._resolve_project_id()
+        if project_id is None:
             return nullcontext()
-        return WorkspaceContext(f"proj-{self._project_id}")
+        return WorkspaceContext(f"proj-{project_id}")
 
     def get_versions(self) -> list[ModelVersion]:
         with self._workspace_context():
@@ -241,7 +260,8 @@ class Model:
         return version.get_metrics() if version else {}
 
     def is_deployed(self, tag: str = DEFAULT_DEPLOY_MODEL_ALIAS) -> bool:
-        kwargs = {'project': self._project_id} if self._project_id is not None else {}
+        project_id = self._resolve_project_id()
+        kwargs = {'project': project_id} if project_id is not None else {}
         return self._api._deploy_api.image_exists(self.name, tag=tag, **kwargs)
 
     def get_projects(self) -> list['Project']:

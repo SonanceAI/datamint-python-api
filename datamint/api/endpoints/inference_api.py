@@ -164,10 +164,10 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
     ) -> InferenceJob:
         """POST a prediction/submission request and get the resulting job status. """
         # Lazily imported to avoid a circular dependency (fluent.py imports `datamint.Api`).
-        from datamint.mlflow.tracking.fluent import get_active_project_id
+        from datamint.mlflow.store_utils import resolve_project_id
 
         if 'project_id' not in payload and 'model_uri' not in payload:
-            resolved_project_id = get_active_project_id()
+            resolved_project_id = resolve_project_id(None, required=False)
             if resolved_project_id is not None:
                 payload['project_id'] = resolved_project_id
 
