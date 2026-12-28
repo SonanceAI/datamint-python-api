@@ -795,14 +795,19 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
         # Use multipart form data for file upload
         if hasattr(file, 'read'):
             file_data = file.read()
-            filename = getattr(file, 'name', 'segmentation.yaml')
+            raw_name = getattr(file, 'name', None)
         elif isinstance(file, (str, os.PathLike)):
             with open(file, 'rb') as fh:
                 file_data = fh.read()
-            filename = os.path.basename(os.fspath(file))
+            raw_name = file
         else:
             file_data = file
-            filename = getattr(file, 'name', 'segmentation.yaml')
+            raw_name = getattr(file, 'name', None)
+
+        if isinstance(raw_name, (str, os.PathLike)):
+            filename = os.path.basename(os.fspath(raw_name)) or 'segmentation.yaml'
+        else:
+            filename = 'segmentation.yaml'
 
         files = {'file': (filename, file_data)}
         data = {'replace_existing': str(replace_existing).lower()}

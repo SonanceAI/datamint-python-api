@@ -6,6 +6,7 @@ import time
 import uuid
 from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import httpx
 
@@ -495,7 +496,8 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
         params = {}
         if tag:
             params['tag'] = tag
-        response = self._scoped_request('DELETE', f'/{self.endpoint_base}/image/{model_name}',
+        encoded_name = quote(model_name, safe='')
+        response = self._scoped_request('DELETE', f'/{self.endpoint_base}/image/{encoded_name}',
                                         project=project, in_query=True, params=params)
         return response.json()
 
@@ -514,7 +516,8 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
             DefaultProjectNotSetError: If no project scope can be resolved.
         """
         params = {'tag': tag}
-        response = self._scoped_request('GET', f'/{self.endpoint_base}/image/{model_name}/exists',
+        encoded_name = quote(model_name, safe='')
+        response = self._scoped_request('GET', f'/{self.endpoint_base}/image/{encoded_name}/exists',
                                         project=project, in_query=True, params=params)
         return response.json().get('exists', False)
 

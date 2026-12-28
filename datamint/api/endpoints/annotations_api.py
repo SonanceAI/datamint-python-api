@@ -2248,13 +2248,18 @@ class AnnotationsApi(CreatableEntityApi[Annotation], DeletableEntityApi[Annotati
             tasks = [
                 self._async_download_segmentation_file(
                     annotation, save_path=path, session=session, progress_bar=progress_bar)
-                for annotation, path in zip(annotations, save_paths)
+                for annotation, path in zip(annotations, save_paths, strict=True)
             ]
             return await asyncio.gather(*tasks)
 
         if isinstance(save_paths, (str, Path)):
             save_paths = [os.path.join(os.fspath(save_paths), self._entid(ann))
                           for ann in annotations]
+        elif len(save_paths) != len(annotations):
+            raise ValueError(
+                f"Length of save_paths ({len(save_paths)}) must match "
+                f"length of annotations ({len(annotations)})."
+            )
 
         with tqdm(total=len(annotations), desc="Downloading segmentations", unit="file") as progress_bar:
             loop = asyncio.get_event_loop()

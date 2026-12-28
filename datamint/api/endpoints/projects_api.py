@@ -15,7 +15,7 @@ from datamint.exceptions import (
     ItemNotFoundError,
 )
 
-from ..entity_base_api import ApiConfig, CRUDEntityApi
+from ..entity_base_api import _UUID_PATTERN, ApiConfig, CRUDEntityApi
 
 if TYPE_CHECKING:
     from datamint.entities.annotation_worklist import AnnotationWorklist
@@ -257,7 +257,7 @@ class ProjectsApi(CRUDEntityApi[Project]):
             resources_ids = [res if isinstance(res, str) else res.id for res in resources]
 
         if isinstance(project, str):
-            if len(project) == 36:
+            if _UUID_PATTERN.match(project):
                 project_id = project
             else:
                 # get the project id by its name

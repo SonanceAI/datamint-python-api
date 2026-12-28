@@ -2,6 +2,7 @@
 from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 import uuid
 
 import httpx
@@ -274,8 +275,9 @@ class ModelsApi(BaseApi):
         """
         
         project_id = project if isinstance(project, str) else project.id
+        encoded_name = quote(model_name, safe='')
         response = self.projects_api._make_request(
-            'GET', f'/experiments/project/{project_id}/deployed-models/{model_name}/info'
+            'GET', f'/experiments/project/{project_id}/deployed-models/{encoded_name}/info'
         )
         return response.json()
 

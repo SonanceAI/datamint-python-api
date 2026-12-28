@@ -456,11 +456,12 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             source_filepath = os.path.abspath(os.path.expanduser(str(raw_name)))
             filename = os.path.basename(source_filepath)
         else:
-            file_path_str = str(file_path)
-            source_filepath = os.path.abspath(os.path.expanduser(file_path_str))
+            expanded_path = os.path.expanduser(os.fspath(file_path))
+            source_filepath = os.path.abspath(expanded_path)
             filename = os.path.basename(source_filepath)
-            if not os.path.exists(file_path_str):
+            if not os.path.exists(expanded_path):
                 raise FileNotFoundError(f"File not found: {file_path}")
+            file_path = expanded_path
 
         if session is not None and not isinstance(session, aiohttp.ClientSession):
             raise ValueError("session must be an aiohttp.ClientSession object.")
@@ -516,6 +517,8 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             elif lat == 'R':
                 tags.append("right")
         elif not is_non_dicom_mime and is_dicom(file_path):
+            if mimetype == DEFAULT_MIME_TYPE:
+                mimetype = 'application/dicom'
             tags = list(tags)
             can_stream_directly = (not anonymize) and (
                 not is_io_object(file_path) or bool(getattr(file_path, 'seekable', lambda: False)())
