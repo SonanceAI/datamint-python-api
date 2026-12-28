@@ -1,3 +1,5 @@
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -1451,15 +1453,44 @@ _EXAMPLE_DATASETS = {
 # Template rendering
 # ---------------------------------------------------------------------------
 
+def _validate_project_name(project_name: str) -> str:
+    """Validate that *project_name* is safe as a single directory name."""
+    name = project_name.strip()
+    if not name:
+        raise ValueError("Project name cannot be empty.")
+    if name in (".", ".."):
+        raise ValueError("Project name cannot be '.' or '..'.")
+    separators = {"/", "\\"}
+    if os.sep:
+        separators.add(os.sep)
+    if os.altsep:
+        separators.add(os.altsep)
+    if any(sep in name for sep in separators):
+        raise ValueError("Project name cannot contain path separators.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("Project name cannot contain control characters.")
+    candidate = Path(name)
+    if candidate.is_absolute() or candidate.name != name:
+        raise ValueError("Project name must be a single relative directory name.")
+    return name
+
+
 def _render(template: str, project_name: str) -> str:
-    return template.replace("__PROJECT_NAME__", project_name)
+    return (
+        template
+        .replace('"__PROJECT_NAME__"', json.dumps(project_name))
+        .replace("__PROJECT_NAME__", project_name)
+    )
 
 
 def _render_example_script_01(project_name: str, example_module: str, dataset_label: str) -> str:
-    return (_EXAMPLE_SCRIPT_01
-           .replace("__PROJECT_NAME__", project_name)
-           .replace("__EXAMPLE_MODULE__", example_module)
-           .replace("__EXAMPLE_DATASET_LABEL__", dataset_label))
+    return (
+        _EXAMPLE_SCRIPT_01
+        .replace('"__PROJECT_NAME__"', json.dumps(project_name))
+        .replace("__PROJECT_NAME__", project_name)
+        .replace("__EXAMPLE_MODULE__", example_module)
+        .replace("__EXAMPLE_DATASET_LABEL__", dataset_label)
+    )
 
 
 def _generate_detection_files(project_name: str, example_key: str | None = None) -> dict[str, str]:
@@ -1541,9 +1572,11 @@ def main() -> None:
     _print_header()
 
     try:
-        project_name = Prompt.ask(" Project name", console=console).strip()
-        if not project_name:
-            console.print("[red] Project name cannot be empty.[/red]")
+        raw_project_name = Prompt.ask(" Project name", console=console)
+        try:
+            project_name = _validate_project_name(raw_project_name)
+        except ValueError as exc:
+            console.print(f"[red] {exc}[/red]")
             sys.exit(1)
 
         task = Prompt.ask(
@@ -1565,16 +1598,22 @@ def main() -> None:
         sys.exit(0)
 
     out_dir = Path(project_name)
-    if out_dir.exists() and any(out_dir.iterdir()):
-        console.print(
-            f"\n [yellow]Directory './{project_name}/' already exists and is not empty.[/yellow]"
-        )
-        try:
-            if not Confirm.ask(" Overwrite?", default=False, console=console):
+    if out_dir.exists():
+        if not out_dir.is_dir():
+            console.print(
+                f"\n [red]Path './{project_name}' already exists and is not a directory.[/red]"
+            )
+            sys.exit(1)
+        if any(out_dir.iterdir()):
+            console.print(
+                f"\n [yellow]Directory './{project_name}/' already exists and is not empty.[/yellow]"
+            )
+            try:
+                if not Confirm.ask(" Overwrite?", default=False, console=console):
+                    sys.exit(0)
+            except (KeyboardInterrupt, EOFError):
+                console.print()
                 sys.exit(0)
-        except (KeyboardInterrupt, EOFError):
-            console.print()
-            sys.exit(0)
 
     out_dir.mkdir(exist_ok=True)
     if task == "classification":

@@ -13,6 +13,7 @@ from datamint.exceptions import (
     DefaultProjectNotSetError,
     EntityAlreadyExistsError,
     ItemNotFoundError,
+    ValidationError,
 )
 
 from ..entity_base_api import _UUID_PATTERN, ApiConfig, CRUDEntityApi
@@ -481,6 +482,10 @@ class ProjectsApi(CRUDEntityApi[Project]):
             )
         except ItemNotFoundError:
             return None
+        except ValidationError as exc:
+            if exc.__cause__ is not None and self.get_status_code(exc.__cause__) == 404:
+                return None
+            raise
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return None

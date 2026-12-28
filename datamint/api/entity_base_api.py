@@ -89,6 +89,10 @@ class EntityBaseApi(BaseApi, Generic[T]):
         except ItemNotFoundError as e:
             e.set_params(self.endpoint_base, {'id': entity_id})
             raise
+        except ValidationError as e:
+            if e.__cause__ is not None and BaseApi.get_status_code(e.__cause__) == 404:
+                raise ItemNotFoundError(self.endpoint_base, {'id': entity_id}) from e
+            raise
 
     @contextlib.asynccontextmanager
     async def _make_entity_request_async(self,
@@ -111,6 +115,10 @@ class EntityBaseApi(BaseApi, Generic[T]):
             raise
         except ItemNotFoundError as e:
             e.set_params(self.endpoint_base, {'id': entity_id})
+            raise
+        except ValidationError as e:
+            if e.__cause__ is not None and BaseApi.get_status_code(e.__cause__) == 404:
+                raise ItemNotFoundError(self.endpoint_base, {'id': entity_id}) from e
             raise
 
     async def _make_entity_request_async_json(self,

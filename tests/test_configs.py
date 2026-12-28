@@ -1,3 +1,5 @@
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,3 +48,14 @@ def test_get_value_prefers_environment_variable(isolated_config: Path, monkeypat
 
     assert configs.get_value(configs.APIKEY_KEY) == "env-key"
     assert configs.get_value(configs.APIKEY_KEY, include_envvars=False) == "saved-key"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file mode bits only")
+def test_set_values_writes_config_with_owner_only_permissions(isolated_config: Path) -> None:
+    configs.set_values({configs.APIKEY_KEY: "secret-key"})
+    assert stat.S_IMODE(isolated_config.stat().st_mode) == 0o600
+
+    # Pre-existing world-readable file must also be tightened to 0o600 on rewrite
+    os.chmod(isolated_config, 0o644)
+    configs.set_values({configs.APIKEY_KEY: "updated-key"})
+    assert stat.S_IMODE(isolated_config.stat().st_mode) == 0o600

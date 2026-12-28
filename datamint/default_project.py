@@ -31,8 +31,9 @@ def select_project(project: 'Project | str', api: 'ApiType | None' = None) -> 'P
     """
     global _default_project_hint
 
-    owns_api = api is None
-    api = api or Api(check_connection=False)
+    owns_api = api is None and isinstance(project, str)
+    if owns_api:
+        api = Api(check_connection=False)
     try:
         if isinstance(project, str):
             resolved = api.projects._get_by_name_or_id(project)
@@ -45,7 +46,7 @@ def select_project(project: 'Project | str', api: 'ApiType | None' = None) -> 'P
         with _lock:
             _default_project_hint = resolved.id
 
-        if not owns_api:
+        if api is not None and not owns_api:
             api.projects._default_project = resolved
 
         try:
@@ -60,7 +61,7 @@ def select_project(project: 'Project | str', api: 'ApiType | None' = None) -> 'P
 
         return resolved
     finally:
-        if owns_api:
+        if owns_api and api is not None:
             api.close()
 
 

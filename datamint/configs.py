@@ -54,10 +54,19 @@ def set_value(key: str,
 def set_values(values: dict[str, Any]):
     config = read_config()
     config.update(values)
-    if not os.path.exists(DIRS.user_config_dir):
-        os.makedirs(DIRS.user_config_dir, exist_ok=True)
-    with open(CONFIG_FILE, 'w') as configfile:
+    config_dir = os.path.dirname(CONFIG_FILE) or DIRS.user_config_dir
+    if not os.path.exists(config_dir):
+        os.makedirs(config_dir, mode=0o700, exist_ok=True)
+    fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        configfile = os.fdopen(fd, 'w')
+    except BaseException:
+        os.close(fd)
+        raise
+    with configfile:
         yaml.dump(config, configfile)
+    if os.name == 'posix':
+        os.chmod(CONFIG_FILE, 0o600)
     _LOGGER.debug(f"Configuration saved to {CONFIG_FILE}.")
 
 

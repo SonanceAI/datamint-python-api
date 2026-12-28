@@ -190,17 +190,24 @@ class DeployModelApi(EntityBaseApi[DeployJob]):
 
     def get_by_id(self, entity_id: str) -> DeployJob:
         """Get deployment job status by ID."""
-        response = self._make_request('GET', f'/{self.endpoint_base}/status/{entity_id}')
+        try:
+            response = self._make_request('GET', f'/{self.endpoint_base}/status/{entity_id}')
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                raise ItemNotFoundError('DeployJob', {'id': entity_id}) from e
+            raise
+        except ResourceNotFoundError as e:
+            e.set_params('DeployJob', {'id': entity_id})
+            raise
+        except ValidationError as e:
+            if e.__cause__ is not None and self.get_status_code(e.__cause__) == 404:
+                raise ItemNotFoundError('DeployJob', {'id': entity_id}) from e
+            raise
         data = response.json()
         if 'job_id' in data:
             data['id'] = data.pop('job_id')
         self._validate_uuid(data['id'])
-        try:
-            return self._init_entity_obj(**data)
-        except ResourceNotFoundError as e:
-            e.resource_type = 'DeployJob'
-            e.params = {'id': entity_id}
-            raise
+        return self._init_entity_obj(**data)
 
     def _iter_status_events(
         self,

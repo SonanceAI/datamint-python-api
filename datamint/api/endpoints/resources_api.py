@@ -295,7 +295,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
 
     @staticmethod
     def __process_files_parameter(
-        file_path: str | Sequence[str | Path | IO | pydicom.Dataset],
+        file_path: str | Path | Sequence[str | Path | IO | pydicom.Dataset],
         *,
         serialize_datasets: bool = False,
     ) -> Sequence[str | Path | IO | pydicom.Dataset]:
@@ -303,8 +303,13 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         Process the file_path parameter to ensure it is a sequence of file paths, IO objects,
         or pydicom Datasets without eagerly materializing lazy sequences.
         """
-        if isinstance(file_path, str) and os.path.isdir(file_path):
-            return [f'{file_path}/{f}' for f in os.listdir(file_path) if os.path.isfile(f'{file_path}/{f}')]
+        if isinstance(file_path, (str, Path)) and os.path.isdir(file_path):
+            dir_path = os.fspath(file_path)
+            return [
+                os.path.join(dir_path, f)
+                for f in os.listdir(dir_path)
+                if os.path.isfile(os.path.join(dir_path, f))
+            ]
 
         # Preserve lazy sequences (e.g. AssembledDICOMsResult, ChainedSequence)
         if not isinstance(file_path, (list, tuple)):
@@ -444,135 +449,137 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                                             use_semaphore: bool = True,
                                             close_io_on_finish: bool = True,
                                             ) -> str:
-        if tags is None:
-            tags = []
-        is_dataset = isinstance(file_path, pydicom.Dataset)
-        if is_dataset:
-            raw_name = getattr(file_path, 'filename', None) or 'dicom.dcm'
-            source_filepath = os.path.abspath(os.path.expanduser(str(raw_name)))
-            filename = os.path.basename(source_filepath)
-        elif is_io_object(file_path):
-            raw_name = getattr(file_path, 'name', None) or 'file'
-            source_filepath = os.path.abspath(os.path.expanduser(str(raw_name)))
-            filename = os.path.basename(source_filepath)
-        else:
-            expanded_path = os.path.expanduser(os.fspath(file_path))
-            source_filepath = os.path.abspath(expanded_path)
-            filename = os.path.basename(source_filepath)
-            if not os.path.exists(expanded_path):
-                raise FileNotFoundError(f"File not found: {file_path}")
-            file_path = expanded_path
-
-        if session is not None and not isinstance(session, aiohttp.ClientSession):
-            raise ValueError("session must be an aiohttp.ClientSession object.")
-
-        if mung_filename is not None:
-            file_parts = Path(source_filepath).parts
-            if file_parts[0] == os.path.sep:
-                file_parts = file_parts[1:]
-            if mung_filename == 'all':
-                new_filename = '_'.join(file_parts)
-            else:
-                folder_parts = file_parts[:-1]
-                new_filename = '_'.join([folder_parts[i-1] for i in mung_filename if i <= len(folder_parts)])
-                new_filename += '_' + file_parts[-1]
-            filename = new_filename
-
-        if not mimetype or mimetype == DEFAULT_MIME_TYPE:
-            if is_dataset:
-                mimetype = 'application/dicom'
-            else:
-                probe_target = str(file_path) if isinstance(file_path, Path) else file_path
-                mimetype_list, ext = guess_typez(probe_target, use_magic=False)
-                for mime in mimetype_list:
-                    if mime in NIFTI_MIMES:
-                        mimetype = DEFAULT_NIFTI_MIME
-                        break
-                else:
-                    if ext == '.nii.gz' or filename.lower().endswith('nii.gz'):
-                        mimetype = DEFAULT_NIFTI_MIME
-                    else:
-                        mimetype = mimetype_list[-1] if mimetype_list and mimetype_list[-1] else DEFAULT_MIME_TYPE
-        if (not mimetype) or mimetype == DEFAULT_MIME_TYPE:
-            msg = f"Could not determine mimetype for file {source_filepath}."
-            _LOGGER.warning(msg)
-            _USER_LOGGER.warning(msg)
-
-        mimetype = standardize_mimetype(mimetype)
-
+        input_io = file_path if (close_io_on_finish and is_io_object(file_path)) else None
+        f: IO | None = None
         owns_file = False
-        is_non_dicom_mime = mimetype.startswith(('image/', 'video/')) or mimetype == DEFAULT_NIFTI_MIME
-        if is_dataset:
-            tags = list(tags)
-            f, lat = await asyncio.to_thread(
-                self._prepare_dicom_dataset,
-                file_path,
-                filename,
-                anonymize,
-                anonymize_retain_codes,
-            )
-            owns_file = True
-            if lat == 'L':
-                tags.append("left")
-            elif lat == 'R':
-                tags.append("right")
-        elif not is_non_dicom_mime and is_dicom(file_path):
-            if mimetype == DEFAULT_MIME_TYPE:
-                mimetype = 'application/dicom'
-            tags = list(tags)
-            can_stream_directly = (not anonymize) and (
-                not is_io_object(file_path) or bool(getattr(file_path, 'seekable', lambda: False)())
-            )
-            if can_stream_directly:
-                lat = await asyncio.to_thread(self._read_dicom_laterality, file_path)
-                f = _open_io(file_path)
-                owns_file = isinstance(file_path, (str, Path)) or close_io_on_finish
+        upload_pbar: tqdm | None = None
+        try:
+            if tags is None:
+                tags = []
+            is_dataset = isinstance(file_path, pydicom.Dataset)
+            if is_dataset:
+                raw_name = getattr(file_path, 'filename', None) or 'dicom.dcm'
+                source_filepath = os.path.abspath(os.path.expanduser(str(raw_name)))
+                filename = os.path.basename(source_filepath)
+            elif is_io_object(file_path):
+                raw_name = getattr(file_path, 'name', None) or 'file'
+                source_filepath = os.path.abspath(os.path.expanduser(str(raw_name)))
+                filename = os.path.basename(source_filepath)
             else:
+                expanded_path = os.path.expanduser(os.fspath(file_path))
+                source_filepath = os.path.abspath(expanded_path)
+                filename = os.path.basename(source_filepath)
+                if not os.path.exists(expanded_path):
+                    raise FileNotFoundError(f"File not found: {file_path}")
+                file_path = expanded_path
+
+            if session is not None and not isinstance(session, aiohttp.ClientSession):
+                raise ValueError("session must be an aiohttp.ClientSession object.")
+
+            if mung_filename is not None:
+                file_parts = Path(source_filepath).parts
+                if file_parts[0] == os.path.sep:
+                    file_parts = file_parts[1:]
+                if mung_filename == 'all':
+                    new_filename = '_'.join(file_parts)
+                else:
+                    folder_parts = file_parts[:-1]
+                    new_filename = '_'.join([folder_parts[i-1] for i in mung_filename if i <= len(folder_parts)])
+                    new_filename += '_' + file_parts[-1]
+                filename = new_filename
+
+            if not mimetype or mimetype == DEFAULT_MIME_TYPE:
+                if is_dataset:
+                    mimetype = 'application/dicom'
+                else:
+                    probe_target = str(file_path) if isinstance(file_path, Path) else file_path
+                    mimetype_list, ext = guess_typez(probe_target, use_magic=False)
+                    for mime in mimetype_list:
+                        if mime in NIFTI_MIMES:
+                            mimetype = DEFAULT_NIFTI_MIME
+                            break
+                    else:
+                        if ext == '.nii.gz' or filename.lower().endswith('nii.gz'):
+                            mimetype = DEFAULT_NIFTI_MIME
+                        else:
+                            mimetype = mimetype_list[-1] if mimetype_list and mimetype_list[-1] else DEFAULT_MIME_TYPE
+            if (not mimetype) or mimetype == DEFAULT_MIME_TYPE:
+                msg = f"Could not determine mimetype for file {source_filepath}."
+                _LOGGER.warning(msg)
+                _USER_LOGGER.warning(msg)
+
+            mimetype = standardize_mimetype(mimetype)
+
+            is_non_dicom_mime = mimetype.startswith(('image/', 'video/')) or mimetype == DEFAULT_NIFTI_MIME
+            if is_dataset:
+                tags = list(tags)
                 f, lat = await asyncio.to_thread(
-                    self._prepare_dicom,
+                    self._prepare_dicom_dataset,
                     file_path,
                     filename,
                     anonymize,
                     anonymize_retain_codes,
                 )
                 owns_file = True
-            if lat == 'L':
-                tags.append("left")
-            elif lat == 'R':
-                tags.append("right")
-        else:
-            f = _open_io(file_path)
-            owns_file = isinstance(file_path, (str, Path)) or close_io_on_finish
+                if lat == 'L':
+                    tags.append("left")
+                elif lat == 'R':
+                    tags.append("right")
+            elif not is_non_dicom_mime and is_dicom(file_path):
+                if mimetype == DEFAULT_MIME_TYPE:
+                    mimetype = 'application/dicom'
+                tags = list(tags)
+                can_stream_directly = (not anonymize) and (
+                    not is_io_object(file_path) or bool(getattr(file_path, 'seekable', lambda: False)())
+                )
+                if can_stream_directly:
+                    lat = await asyncio.to_thread(self._read_dicom_laterality, file_path)
+                    f = _open_io(file_path)
+                    owns_file = isinstance(file_path, (str, Path))
+                else:
+                    f, lat = await asyncio.to_thread(
+                        self._prepare_dicom,
+                        file_path,
+                        filename,
+                        anonymize,
+                        anonymize_retain_codes,
+                    )
+                    owns_file = True
+                if lat == 'L':
+                    tags.append("left")
+                elif lat == 'R':
+                    tags.append("right")
+            else:
+                f = _open_io(file_path)
+                owns_file = isinstance(file_path, (str, Path))
 
-        # Determine file size for potential large-file upload progress bar
-        try:
-            file_size = os.fstat(f.fileno()).st_size
-        except (AttributeError, OSError):
+            # Determine file size for potential large-file upload progress bar
             try:
-                pos = f.tell()
-                f.seek(0, 2)
-                file_size = f.tell()
-                f.seek(pos)
+                file_size = os.fstat(f.fileno()).st_size
             except (AttributeError, OSError):
-                file_size = 0
+                try:
+                    pos = f.tell()
+                    f.seek(0, 2)
+                    file_size = f.tell()
+                    f.seek(pos)
+                except (AttributeError, OSError):
+                    file_size = 0
 
-        is_heavy = isinstance(f, io.BytesIO) and file_size >= _HEAVY_UPLOAD_THRESHOLD
-        if upload_slot is not None and not is_heavy:
-            # only hold a slot for heavy uploads, to avoid blocking other uploads unnecessarily
-            upload_slot.release()
+            is_heavy = isinstance(f, io.BytesIO) and file_size >= _HEAVY_UPLOAD_THRESHOLD
+            if upload_slot is not None and not is_heavy:
+                # only hold a slot for heavy uploads, to avoid blocking other uploads unnecessarily
+                upload_slot.release()
 
-        upload_pbar: tqdm | None = None
-        if file_size > _LARGE_FILE_THRESHOLD:
-            upload_pbar = tqdm(
-                total=file_size,
-                unit='B',
-                unit_scale=True,
-                unit_divisor=1024,
-                desc=f"Uploading {filename}",
-                leave=False,
-            )
+            if file_size > _LARGE_FILE_THRESHOLD:
+                upload_pbar = tqdm(
+                    total=file_size,
+                    unit='B',
+                    unit_scale=True,
+                    unit_divisor=1024,
+                    desc=f"Uploading {filename}",
+                    leave=False,
+                )
 
-        try:
             metadata_content = None
             metadata_dict = None
             if metadata_file is not None:
@@ -664,8 +671,12 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         finally:
             if upload_pbar is not None:
                 upload_pbar.close()
-            if owns_file:
-                f.close()
+            try:
+                if owns_file and f is not None and f is not input_io:
+                    f.close()
+            finally:
+                if input_io is not None:
+                    input_io.close()
 
     async def _upload_resources_async(self,
                                       files_path: Sequence[str | IO],
@@ -730,6 +741,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                     except BaseException:
                         upload_slot.release()
                         raise
+                handed_off = False
                 try:
                     if isinstance(file_path, pydicom.Dataset):
                         name = getattr(file_path, 'filename', None) or 'dicom.dcm'
@@ -738,6 +750,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                     else:
                         name = str(file_path)
                     name = os.path.basename(name)
+                    handed_off = True
                     rid = await self._upload_single_resource_async(
                         file_path=file_path,
                         mimetype=mimetype,
@@ -755,6 +768,8 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                         close_io_on_finish=not is_plain_seq,
                     )
                 finally:
+                    if not is_plain_seq and not handed_off and is_io_object(file_path):
+                        file_path.close()
                     if upload_slot is not None:
                         upload_slot.release()
                 succeeded = True
@@ -945,13 +960,14 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
     def _validate_upload_params(
         self,
         on_error: Literal['raise', 'skip'],
-        files_path: Sequence[str | IO | pydicom.Dataset],
+        files_path: str | Path | Sequence[str | Path | IO | pydicom.Dataset],
     ) -> None:
         if on_error not in ['raise', 'skip']:
             raise ValueError("on_error must be either 'raise' or 'skip'")
         if (
-            isinstance(files_path, (IO, pydicom.Dataset))
-            or (isinstance(files_path, str) and not os.path.isdir(files_path))
+            is_io_object(files_path)
+            or isinstance(files_path, (io.IOBase, pydicom.Dataset))
+            or (isinstance(files_path, (str, Path)) and not os.path.isdir(files_path))
         ):
             raise ValueError(
                 "upload_resources() only accepts multiple resources. For single resource upload, use upload_resource() instead.")
@@ -1358,6 +1374,8 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             use_heavy_slot = is_lazy_factory or isinstance(item.file, pydicom.Dataset)
             upload_slot = _UploadSlot(self._heavy_upload_slots) if use_heavy_slot else None
 
+            file_obj: Any = None
+            handed_off = False
             try:
                 if upload_slot is not None:
                     await upload_slot.__aenter__()
@@ -1380,6 +1398,7 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                 else:
                     merged_tags = None
 
+                handed_off = True
                 rid = await self._upload_single_resource_async(
                     file_path=file_obj,
                     mimetype=item.mimetype if item.mimetype is not None else mimetype,
@@ -1405,6 +1424,8 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                 failed_count += 1
                 raise
             finally:
+                if is_lazy_factory and not handed_off and file_obj is not None and is_io_object(file_obj):
+                    file_obj.close()
                 if upload_slot is not None:
                     upload_slot.release()
                 if pbar is not None:
@@ -1684,19 +1705,18 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         # Disable total timeout for large file downloads, keep connect timeout
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=self.config.timeout)
 
+        final_save_path = save_path
+        target_path = f"{save_path}.tmp"
+        cleanup_target = False
+
         try:
             async with self._make_request_async('GET',
                                                 f'{self.endpoint_base}/{resource_id}/file',
                                                 session=session,
                                                 headers={'accept': 'application/octet-stream'},
                                                 timeout=timeout) as resp:
-
-                final_save_path = save_path
-                target_path = final_save_path
-                if add_extension:
-                    target_path = f"{save_path}.tmp"
-
                 with open(target_path, 'wb') as f:
+                    cleanup_target = True
                     async for chunk in resp.content.iter_chunked(1024 * 1024):  # 1MB chunks
                         f.write(chunk)
 
@@ -1715,8 +1735,9 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                     if ext is not None and not save_path.endswith(ext):
                         final_save_path = save_path + ext
 
-                # Move file to final location
-                os.rename(target_path, final_save_path)
+            # Move file to final location (atomic overwrite on POSIX and Windows)
+            os.replace(target_path, final_save_path)
+            cleanup_target = False
 
             if progress_bar:
                 progress_bar.update(1)
@@ -1724,8 +1745,73 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             return final_save_path
 
         except ItemNotFoundError as e:
+            if cleanup_target:
+                try:
+                    os.unlink(target_path)
+                except OSError:
+                    pass
             e.set_params('resource', {'resource_id': resource_id})
             raise
+        except BaseException:
+            if cleanup_target:
+                try:
+                    os.unlink(target_path)
+                except OSError:
+                    pass
+            raise
+
+    @staticmethod
+    def _index_directory_by_stem(directory: str) -> dict[str, str]:
+        """Map filename stems (without a single extension or ``.nii.gz``) to the first matching file."""
+        index: dict[str, str] = {}
+        if not os.path.isdir(directory):
+            return index
+        for entry in sorted(os.listdir(directory)):
+            if entry.endswith('.tmp'):
+                continue
+            candidate = os.path.join(directory, entry)
+            if not os.path.isfile(candidate):
+                continue
+            stem, ext = os.path.splitext(entry)
+            if not ext:
+                continue
+            if stem:
+                index.setdefault(stem, candidate)
+            if entry.lower().endswith('.nii.gz'):
+                nifti_stem = entry[:-len('.nii.gz')]
+                if nifti_stem:
+                    index.setdefault(nifti_stem, candidate)
+        return index
+
+    @classmethod
+    def _find_existing_download_path(
+        cls,
+        resource: str | Resource,
+        save_path: str,
+        add_extension: bool,
+        dir_indexes: dict[str, dict[str, str]] | None = None,
+    ) -> str | None:
+        if os.path.exists(save_path):
+            return save_path
+        if not add_extension:
+            return None
+
+        if isinstance(resource, Resource) and resource.mimetype and resource.mimetype != DEFAULT_MIME_TYPE:
+            ext = guess_extension(standardize_mimetype(resource.mimetype))
+            if ext is not None and not save_path.endswith(ext):
+                candidate = save_path + ext
+                if os.path.exists(candidate):
+                    return candidate
+
+        parent = os.path.dirname(save_path) or '.'
+        basename = os.path.basename(save_path)
+        if dir_indexes is not None:
+            if parent not in dir_indexes:
+                dir_indexes[parent] = cls._index_directory_by_stem(parent)
+            dir_index = dir_indexes[parent]
+        else:
+            dir_index = cls._index_directory_by_stem(parent)
+        return dir_index.get(basename)
 
     def download_multiple_resources(self,
                                     resources: Sequence[str] | Sequence[Resource],
@@ -1749,43 +1835,55 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
         if isinstance(resources, str):
             raise ValueError("resources must be a list of resources")
 
-        async def _download_all_async():
-            connector = self._create_aiohttp_connector(force_close=False)
-            timeout = aiohttp.ClientTimeout(total=None, connect=60, sock_read=600)
-            async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-                tasks = [
-                    self._async_download_file(
-                        resource=r,
-                        save_path=path,
-                        session=session,
-                        progress_bar=progress_bar,
-                        add_extension=add_extension
-                    )
-                    for r, path in zip(resources, save_path)
-                ]
-                return await asyncio.gather(*tasks)
-
         if isinstance(save_path, (str, Path)):
-            save_path = [os.path.join(os.fspath(save_path), self._entid(r)) for r in resources]
+            save_paths = [os.path.join(os.fspath(save_path), self._entid(r)) for r in resources]
+        else:
+            save_paths = [os.fspath(p) for p in save_path]
 
-        if len(save_path) != len(resources):
+        if len(save_paths) != len(resources):
             raise ValueError("The number of save paths must match the number of resources.")
 
-        if not overwrite:
-            new_resources = []
-            new_save_path = []
-            for i in range(len(resources)):
-                if not os.path.exists(save_path[i]):
-                    new_resources.append(resources[i])
-                    new_save_path.append(save_path[i])
-            resources = new_resources
-            save_path = new_save_path
+        dir_indexes: dict[str, dict[str, str]] = {}
+        final_save_paths: list[str | None] = [None] * len(resources)
+        to_download: list[tuple[int, str | Resource, str]] = []
+        for i, (r, path) in enumerate(zip(resources, save_paths)):
+            if not overwrite:
+                existing = self._find_existing_download_path(
+                    r,
+                    path,
+                    add_extension=add_extension,
+                    dir_indexes=dir_indexes,
+                )
+                if existing is not None:
+                    final_save_paths[i] = existing
+                    continue
+            to_download.append((i, r, path))
 
-        with tqdm(total=len(resources), desc="Downloading resources", unit="file") as progress_bar:
-            loop = asyncio.get_event_loop()
-            final_save_paths = loop.run_until_complete(_download_all_async())
+        if to_download:
+            async def _download_all_async():
+                connector = self._create_aiohttp_connector(force_close=False)
+                timeout = aiohttp.ClientTimeout(total=None, connect=60, sock_read=600)
+                async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+                    tasks = [
+                        self._async_download_file(
+                            resource=r,
+                            save_path=path,
+                            session=session,
+                            progress_bar=progress_bar,
+                            add_extension=add_extension
+                        )
+                        for _, r, path in to_download
+                    ]
+                    return await asyncio.gather(*tasks)
 
-        return final_save_paths
+            with tqdm(total=len(to_download), desc="Downloading resources", unit="file") as progress_bar:
+                loop = asyncio.get_event_loop()
+                downloaded_paths = loop.run_until_complete(_download_all_async())
+
+            for (i, _, _), downloaded_path in zip(to_download, downloaded_paths):
+                final_save_paths[i] = downloaded_path
+
+        return [p for p in final_save_paths if p is not None]
 
     @overload
     def download_resource_file(self,
@@ -1861,32 +1959,19 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
                                                  resource,
                                                  add_path='file',
                                                  headers={'accept': 'application/octet-stream'})
-
-            # Get mimetype if needed for auto_convert or add_extension
-            mimetype = None
-            ext = None
-            if auto_convert or add_extension:
-                mimetype, ext = BaseApi._determine_mimetype(content=response.content,
-                                                            declared_mimetype=resource.mimetype if isinstance(resource, Resource) else None)
-            if auto_convert:
-                if mimetype is None:
-                    _LOGGER.warning("Could not determine mimetype. Returning a bytes array.")
-                    resource_file = response.content
-                else:
-                    try:
-                        resource_file = BaseApi.convert_format(response.content,
-                                                               mimetype,
-                                                               save_path)
-                    except ValueError as e:
-                        _LOGGER.warning(f"Could not convert file to a known format: {e}")
-                        resource_file = response.content
-            else:
-                resource_file = response.content
         except ItemNotFoundError as e:
             e.set_params('resource', {'resource_id': self._entid(resource)})
             raise
 
+        # Get mimetype if needed for auto_convert or add_extension
+        mimetype = None
+        ext = None
+        if auto_convert or add_extension:
+            mimetype, ext = BaseApi._determine_mimetype(content=response.content,
+                                                        declared_mimetype=resource.mimetype if isinstance(resource, Resource) else None)
+
         if save_path is not None:
+            save_path = os.fspath(save_path)
             if add_extension and mimetype is not None:
                 if ext is None:
                     ext = guess_extension(mimetype)
@@ -1895,8 +1980,23 @@ class ResourcesApi(CreatableEntityApi[Resource], DeletableEntityApi[Resource]):
             with open(save_path, 'wb') as f:
                 f.write(response.content)
 
-            if add_extension:
-                return resource_file, save_path
+        if auto_convert:
+            if mimetype is None:
+                _LOGGER.warning("Could not determine mimetype. Returning a bytes array.")
+                resource_file = response.content
+            else:
+                try:
+                    resource_file = BaseApi.convert_format(response.content,
+                                                           mimetype,
+                                                           save_path)
+                except ValueError as e:
+                    _LOGGER.warning(f"Could not convert file to a known format: {e}")
+                    resource_file = response.content
+        else:
+            resource_file = response.content
+
+        if save_path is not None and add_extension:
+            return resource_file, save_path
         return resource_file
 
     def cache_resources(
