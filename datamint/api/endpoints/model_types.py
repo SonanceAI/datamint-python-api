@@ -9,6 +9,11 @@ from mlflow.entities.model_registry import RegisteredModel as MlflowRegisteredMo
 from mlflow.utils.workspace_context import WorkspaceContext
 
 from datamint._repr_utils import render_html_card, render_text_block
+from datamint.api.endpoints.model_report import (
+    ModelVersionReport,
+    clean_stage,
+    format_timestamp_ms,
+)
 from datamint.configs import DEFAULT_DEPLOY_MODEL_ALIAS
 from datamint.entities.annotations.annotation_spec import AnnotationSpec
 from datamint.mlflow.flavors.datamint_flavor import FLAVOR_NAME
@@ -46,16 +51,19 @@ class ModelVersion:
     def _get_display_fields(self) -> list[tuple[str, str]]:
         """Collect non-empty fields for display purposes."""
         fields = [
-            ("name", self.name),
-            ("version", self.version),
+            ("Name", self.name),
+            ("Version", str(self.version)),
         ]
         if self.run_id is not None:
-            fields.append(("run_id", self.run_id))
-        if self.current_stage is not None:
-            fields.append(("current_stage", self.current_stage))
+            fields.append(("Run ID", self.run_id))
+        stage = clean_stage(self.current_stage)
+        if stage is not None:
+            fields.append(("Stage", stage))
         if self.aliases:
-            fields.append(("aliases", ", ".join(self.aliases)))
-        fields.append(("creation_timestamp", str(self.creation_timestamp)))
+            fields.append(("Aliases", ", ".join(self.aliases)))
+        created = format_timestamp_ms(self.creation_timestamp)
+        if created is not None:
+            fields.append(("Created", created))
         return fields
 
     def __str__(self) -> str:
@@ -68,7 +76,11 @@ class ModelVersion:
 
     def _repr_html_(self) -> str:
         """HTML card representation for Jupyter notebooks."""
-        return render_html_card(kind="Entity", name=self.__class__.__name__, fields=self._get_display_fields())
+        return render_html_card(
+            kind="Model Version",
+            name=f"{self.name} v{self.version}",
+            fields=self._get_display_fields(),
+        )
 
     @property
     def name(self) -> str:
@@ -169,6 +181,41 @@ class ModelVersion:
         with self._workspace_context():
             return load_model(f"models:/{self.name}/{self.version}", device=device)
 
+    def report(self, *, include_empty_params: bool = False) -> ModelVersionReport:
+        """Build a formatted report containing metadata, metrics, and hyperparameters.
+
+        Use ``print(version.report())`` in scripts/terminals or evaluate
+        ``version.report()`` in a Jupyter cell for a styled HTML card.
+
+        Args:
+            include_empty_params: When ``False`` (default), hyperparameters whose
+                value is ``'None'`` or empty are omitted from the main table
+                (and collapsed in the HTML view).
+        """
+        try:
+            flavor = self._flavor_data()
+        except Exception:
+            flavor = {}
+        try:
+            deployed: bool | None = self.is_deployed()
+        except Exception:
+            deployed = None
+
+        return ModelVersionReport(
+            name=self.name,
+            version=str(self.version),
+            run_id=self.run_id,
+            creation_timestamp=self.creation_timestamp,
+            aliases=tuple(self.aliases),
+            current_stage=self.current_stage,
+            task_type=flavor.get("task_type"),
+            supported_modes=tuple(flavor.get("supported_modes") or ()),
+            is_deployed=deployed,
+            metrics=self.get_metrics(),
+            hyperparameters=self.get_hyperparameters(),
+            include_empty_params=include_empty_params,
+        )
+
 
 @dataclass
 class Model:
@@ -181,12 +228,16 @@ class Model:
     def _get_display_fields(self) -> list[tuple[str, str]]:
         """Collect non-empty fields for display purposes."""
         fields = [
-            ("name", self.name),
+            ("Name", self.name),
         ]
         if self.description is not None and self.description:
-            fields.append(("description", self.description))
-        fields.append(("creation_timestamp", str(self.creation_timestamp)))
-        fields.append(("last_updated_timestamp", str(self.last_updated_timestamp)))
+            fields.append(("Description", self.description))
+        created = format_timestamp_ms(self.creation_timestamp)
+        if created is not None:
+            fields.append(("Created", created))
+        updated = format_timestamp_ms(self.last_updated_timestamp)
+        if updated is not None:
+            fields.append(("Updated", updated))
         return fields
 
     def __str__(self) -> str:
@@ -199,7 +250,7 @@ class Model:
 
     def _repr_html_(self) -> str:
         """HTML card representation for Jupyter notebooks."""
-        return render_html_card(kind="Entity", name=self.__class__.__name__, fields=self._get_display_fields())
+        return render_html_card(kind="Model", name=self.name, fields=self._get_display_fields())
 
     @property
     def name(self) -> str:
@@ -258,6 +309,22 @@ class Model:
     def get_metrics(self, version: ModelVersion | None = None) -> dict[str, float]:
         version = version or self.get_latest_version()
         return version.get_metrics() if version else {}
+
+    def get_hyperparameters(self, version: ModelVersion | None = None) -> dict[str, str]:
+        version = version or self.get_latest_version()
+        return version.get_hyperparameters() if version else {}
+
+    def report(
+        self,
+        version: ModelVersion | None = None,
+        *,
+        include_empty_params: bool = False,
+    ) -> ModelVersionReport:
+        """Build a formatted report for *version* (or the latest version if omitted)."""
+        target = version or self.get_latest_version()
+        if target is None:
+            raise ValueError(f"Model {self.name!r} has no versions.")
+        return target.report(include_empty_params=include_empty_params)
 
     def is_deployed(self, tag: str = DEFAULT_DEPLOY_MODEL_ALIAS) -> bool:
         project_id = self._resolve_project_id()
