@@ -177,3 +177,50 @@ def test_projects_api_create_and_annotator_endpoints(
         projects_api.get_review_messages(project=api_ids.project_id, annotator_email=api_ids.email)
 
     assert json_body(requests[1])["resource_ids"] == [api_ids.resource_id]
+
+
+def test_projects_api_create_accepts_resources_and_rejects_conflict(
+    api_config: ApiConfig,
+    api_ids,
+    sample_resource: dict,
+    make_client,
+    decoded_path,
+    json_body,
+) -> None:
+    import pytest
+
+    from datamint.entities.resource import Resource
+
+    res = Resource(**sample_resource)
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = decoded_path(request)
+        if request.method == "GET" and path == "/projects":
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and path == "/projects":
+            sent.append(json_body(request))
+            return httpx.Response(200, json={"id": api_ids.project_id})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    with make_client(handler) as client:
+        projects_api = ProjectsApi(api_config, client=client)
+
+        projects_api.create(
+            name="Res Project",
+            description="desc",
+            resources=[res, api_ids.resource_id_2],
+            return_entity=False,
+        )
+        with pytest.raises(ValueError, match="not both"):
+            projects_api.create(
+                name="Conflict",
+                description="desc",
+                resource_ids=[api_ids.resource_id],
+                resources=[res],
+                return_entity=False,
+            )
+
+    assert len(sent) == 1
+    assert sent[0]["resource_ids"] == [api_ids.resource_id, api_ids.resource_id_2]
+    assert sent[0]["annotation_set"]["resource_ids"] == [api_ids.resource_id, api_ids.resource_id_2]

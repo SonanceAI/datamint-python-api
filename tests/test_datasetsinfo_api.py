@@ -102,3 +102,52 @@ def test_datasets_api_update_resources_project(
         datasets_api.update_resources(api_ids.dataset_id, project=api_ids.project_id)
 
     assert json_body(requests[0])["project_id"] == api_ids.project_id
+
+
+def test_datasets_api_update_resources_accepts_resource_objects_and_rejects_conflicts(
+    api_config: ApiConfig,
+    api_ids,
+    sample_resource: dict,
+    make_client,
+    decoded_path,
+    json_body,
+) -> None:
+    import pytest
+
+    from datamint.entities.resource import Resource
+
+    res = Resource(**sample_resource)
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "POST" and decoded_path(request) == f"/datasets/{api_ids.dataset_id}/resources":
+            return httpx.Response(200, json={"updated": True})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    with make_client(handler) as client:
+        datasets_api = DatasetsInfoApi(api_config, client=client)
+
+        datasets_api.update_resources(
+            api_ids.dataset_id,
+            resources_to_add=[res],
+            resources_to_delete=[api_ids.resource_id_2],
+        )
+        with pytest.raises(ValueError, match="not both"):
+            datasets_api.update_resources(
+                api_ids.dataset_id,
+                resource_ids_to_add=[api_ids.resource_id],
+                resources_to_add=[res],
+            )
+        with pytest.raises(ValueError, match="not both"):
+            datasets_api.update_resources(
+                api_ids.dataset_id,
+                resource_ids_to_delete=[api_ids.resource_id],
+                resources_to_delete=[res],
+            )
+
+    assert json_body(requests[0]) == {
+        "all_files_selected": False,
+        "resource_ids_to_add": [api_ids.resource_id],
+        "resource_ids_to_delete": [api_ids.resource_id_2],
+    }

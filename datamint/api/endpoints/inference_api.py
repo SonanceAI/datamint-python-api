@@ -2,13 +2,13 @@
 import json
 import logging
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
-from ..entity_base_api import EntityBaseApi, ApiConfig
 from ..dto import InferencePrompts, SaveResultsOptions
+from ..entity_base_api import ApiConfig, EntityBaseApi
 from datamint.entities.inferencejob import InferenceJob
 from datamint.exceptions import (
     ItemNotFoundError,
@@ -18,9 +18,9 @@ from datamint.exceptions import (
 )
 from datamint.mlflow.flavors.model_parser import parse_model_reference
 
-from ..entity_base_api import ApiConfig, EntityBaseApi
-
 if TYPE_CHECKING:
+    from datamint.entities.resource import Resource
+
     from .projects_api import ProjectsApi
 
 logger = logging.getLogger(__name__)
@@ -103,6 +103,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         model_name: str,
         model_version: int | None = None,
         model_alias: str | None = None,
+        resource: 'str | Resource | None' = None,
         resource_id: str | None = None,
         file_path: str | None = None,
         save_results: bool = False,
@@ -111,6 +112,9 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Build the payload keys shared by every inference request."""
+        resolved_resource_id = self._resolve_entity_id_arg(
+            resource, resource_id, entity_name='resource', id_name='resource_id'
+        )
         model_ref = parse_model_reference(model_name)
         payload: dict[str, Any] = {}
         if model_ref.customer_name:
@@ -127,8 +131,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             payload["model_version"] = model_version
         if model_alias is not None:
             payload["model_alias"] = model_alias
-        if resource_id is not None:
-            payload["resource_id"] = resource_id
+        if resolved_resource_id is not None:
+            payload["resource_id"] = resolved_resource_id
         if file_path is not None:
             payload["file_path"] = file_path
         if save_results:
@@ -192,6 +196,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         *,
         model_version: int | None = None,
         model_alias: str | None = None,
+        resource: 'str | Resource | None' = None,
+        resources: 'Sequence[str | Resource] | None' = None,
         resource_id: str | None = None,
         resource_ids: list[str] | None = None,
         file_path: str | None = None,
@@ -207,8 +213,10 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             model_name: Name of the registered model.
             model_version: Specific model version number.
             model_alias: Model alias (e.g. ``'champion'``).
-            resource_id: Single resource ID from DataMint API.
-            resource_ids: List of resource IDs.
+            resource: Single resource ID or ``Resource`` instance from DataMint API.
+            resources: Sequence of resource IDs or ``Resource`` instances.
+            resource_id: Legacy alias for ``resource`` (resource ID string).
+            resource_ids: Legacy alias for ``resources`` (list of resource ID strings).
             file_path: Local file path.
             file_paths: List of local file paths.
             save_results: Whether to save results to the API.
@@ -225,10 +233,14 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         Returns:
             The created ``InferenceJob`` (with initial status).
         """
+        resolved_resource_ids = self._resolve_entity_ids_arg(
+            resources, resource_ids, entities_name='resources', ids_name='resource_ids'
+        )
         payload = self._build_common_payload(
             model_name,
             model_version=model_version,
             model_alias=model_alias,
+            resource=resource,
             resource_id=resource_id,
             file_path=file_path,
             save_results=save_results,
@@ -236,8 +248,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             prompts=prompts,
             params=params,
         )
-        if resource_ids is not None:
-            payload["resource_ids"] = resource_ids
+        if resolved_resource_ids is not None:
+            payload["resource_ids"] = resolved_resource_ids
         if file_paths is not None:
             payload["file_paths"] = file_paths
 
@@ -439,6 +451,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         *,
         model_version: int | None = None,
         model_alias: str | None = None,
+        resource: 'str | Resource | None' = None,
         resource_id: str | None = None,
         file_path: str | None = None,
         save_results: bool = False,
@@ -452,7 +465,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             model_name: Name of the registered model.
             model_version: Specific model version number.
             model_alias: Model alias (e.g. ``'champion'``).
-            resource_id: Resource ID from DataMint API.
+            resource: Resource ID or ``Resource`` instance from DataMint API.
+            resource_id: Legacy alias for ``resource`` (resource ID string).
             file_path: Local file path.
             save_results: Whether to save results.
             save_results_options: Optional configuration for how results are saved.
@@ -468,6 +482,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             model_name,
             model_version=model_version,
             model_alias=model_alias,
+            resource=resource,
             resource_id=resource_id,
             file_path=file_path,
             save_results=save_results,
@@ -486,6 +501,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         *,
         model_version: int | None = None,
         model_alias: str | None = None,
+        resource: 'str | Resource | None' = None,
         resource_id: str | None = None,
         file_path: str | None = None,
         save_results: bool = False,
@@ -500,7 +516,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             frame_index: Frame index to process.
             model_version: Specific model version number.
             model_alias: Model alias.
-            resource_id: Resource ID from DataMint API.
+            resource: Resource ID or ``Resource`` instance from DataMint API.
+            resource_id: Legacy alias for ``resource`` (resource ID string).
             file_path: Local file path.
             save_results: Whether to save results.
             save_results_options: Optional configuration for how results are saved.
@@ -516,6 +533,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             model_name,
             model_version=model_version,
             model_alias=model_alias,
+            resource=resource,
             resource_id=resource_id,
             file_path=file_path,
             save_results=save_results,
@@ -536,6 +554,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         *,
         model_version: int | None = None,
         model_alias: str | None = None,
+        resource: 'str | Resource | None' = None,
         resource_id: str | None = None,
         file_path: str | None = None,
         save_results: bool = False,
@@ -551,7 +570,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             axis: Anatomical axis (``'axial'``, ``'sagittal'``, or ``'coronal'``).
             model_version: Specific model version number.
             model_alias: Model alias.
-            resource_id: Resource ID from DataMint API.
+            resource: Resource ID or ``Resource`` instance from DataMint API.
+            resource_id: Legacy alias for ``resource`` (resource ID string).
             file_path: Local file path.
             save_results: Whether to save results.
             save_results_options: Optional configuration for how results are saved.
@@ -567,6 +587,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             model_name,
             model_version=model_version,
             model_alias=model_alias,
+            resource=resource,
             resource_id=resource_id,
             file_path=file_path,
             save_results=save_results,
@@ -586,6 +607,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
         *,
         model_version: int | None = None,
         model_alias: str | None = None,
+        resource: 'str | Resource | None' = None,
         resource_id: str | None = None,
         file_path: str | None = None,
         save_results: bool = False,
@@ -599,7 +621,8 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             model_name: Name of the registered model.
             model_version: Specific model version number.
             model_alias: Model alias.
-            resource_id: Resource ID from DataMint API.
+            resource: Resource ID or ``Resource`` instance from DataMint API.
+            resource_id: Legacy alias for ``resource`` (resource ID string).
             file_path: Local file path.
             save_results: Whether to save results.
             save_results_options: Optional configuration for how results are saved.
@@ -615,6 +638,7 @@ class InferenceApi(EntityBaseApi[InferenceJob]):
             model_name,
             model_version=model_version,
             model_alias=model_alias,
+            resource=resource,
             resource_id=resource_id,
             file_path=file_path,
             save_results=save_results,

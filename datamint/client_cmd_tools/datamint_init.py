@@ -442,7 +442,7 @@ resource = api.resources.get_list(project_name=PROJECT_NAME, limit=1)[0]
 
 inf_job = api.inference.submit(
     model_name=MODEL_NAME,
-    resource_id=resource.id,
+    resource=resource,
 )
 inf_job = inf_job.wait()
 print(f"Inference complete for '{resource.filename}'.")
@@ -898,7 +898,7 @@ resource = api.resources.get_list(project_name=PROJECT_NAME, limit=1)[0]
 
 inf_job = api.inference.submit(
     model_name=MODEL_NAME,
-    resource_id=resource.id,
+    resource=resource,
 )
 inf_job = inf_job.wait()
 print(f"Inference complete for '{resource.filename}'.")
@@ -1393,7 +1393,7 @@ resource = api.resources.get_list(project_name=PROJECT_NAME, limit=1)[0]
 
 inf_job = api.inference.submit(
     model_name=MODEL_NAME,
-    resource_id=resource.id,
+    resource=resource,
 )
 inf_job = inf_job.wait()
 print(f"Inference complete for '{resource.filename}'.")

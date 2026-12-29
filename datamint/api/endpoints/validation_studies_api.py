@@ -1,5 +1,6 @@
 """API handler for validation study endpoints."""
 import logging
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -11,6 +12,7 @@ from ..entity_base_api import ApiConfig, EntityBaseApi
 
 if TYPE_CHECKING:
     from datamint.entities.project import Project
+    from datamint.entities.resource import Resource
 
     from .models_api import ModelsApi
     from .projects_api import ProjectsApi
@@ -44,6 +46,7 @@ class ValidationStudiesApi(EntityBaseApi[ValidationStudy]):
               description: str | None = None,
               evaluate_ai_output: dict[str, Any] | None = None,
               provide_annotations: dict[str, Any] | None = None,
+              resources: 'Sequence[str | Resource] | None' = None,
               resource_ids: list[str] | None = None,
               auto_fill_annotations: bool = True) -> ValidationStudy:
         """Create a draft validation study.
@@ -65,7 +68,8 @@ class ValidationStudiesApi(EntityBaseApi[ValidationStudy]):
                 Dict with keys: ``enabled`` (bool), ``targets`` (list of dicts or
                 ``AnnotationSpec`` instances the reader should fill in),
                 ``segregate_count``.
-            resource_ids: Optional initial set of resource IDs.
+            resources: Optional initial sequence of resource IDs or ``Resource`` instances.
+            resource_ids: Legacy alias for ``resources`` (list of resource ID strings).
             auto_fill_annotations: If True (default) and ``evaluate_ai_output['enabled']``
                 is True but no ``annotations`` were given, fetch them from
                 ``api.models.get_deployed_model_info(project, model_name)``.
@@ -78,6 +82,12 @@ class ValidationStudiesApi(EntityBaseApi[ValidationStudy]):
                 without both tasks enabled, or if annotation specs can't be
                 auto-fetched and none were given explicitly.
         """
+        resolved_resource_ids = self._resolve_entity_ids_arg(
+            resources,
+            resource_ids,
+            entities_name='resources',
+            ids_name='resource_ids',
+        )
         evaluate_ai_output = dict(evaluate_ai_output) if evaluate_ai_output else {'enabled': False}
         provide_annotations = dict(provide_annotations) if provide_annotations else {'enabled': False}
 
@@ -123,8 +133,8 @@ class ValidationStudiesApi(EntityBaseApi[ValidationStudy]):
             payload['model_version'] = model_version
         if description is not None:
             payload['description'] = description
-        if resource_ids is not None:
-            payload['resource_ids'] = resource_ids
+        if resolved_resource_ids is not None:
+            payload['resource_ids'] = resolved_resource_ids
 
         project_id = self._entid(project)
         response = self._make_request('POST', f'/projects/{project_id}/validation-studies', json=payload)
@@ -132,14 +142,29 @@ class ValidationStudiesApi(EntityBaseApi[ValidationStudy]):
 
         return self._init_entity_obj(**response_data)
 
-    def set_resources(self, study: 'str | ValidationStudy', resource_ids: list[str]) -> None:
+    def set_resources(
+        self,
+        study: 'str | ValidationStudy',
+        resource_ids: list[str] | None = None,
+        *,
+        resources: 'Sequence[str | Resource] | None' = None,
+    ) -> None:
         """Replace the file set for a draft validation study. Only works while it's a draft.
 
         Args:
             study: The validation study ID or instance.
-            resource_ids: The full new set of resource IDs.
+            resource_ids: Legacy alias for ``resources`` (list of resource ID strings).
+            resources: The full new sequence of resource IDs or ``Resource`` instances.
         """
-        self._make_entity_request('PUT', study, 'resources', json={'resource_ids': resource_ids})
+        resolved_resource_ids = self._resolve_entity_ids_arg(
+            resources,
+            resource_ids,
+            entities_name='resources',
+            ids_name='resource_ids',
+            required=True,
+            method_name='set_resources',
+        )
+        self._make_entity_request('PUT', study, 'resources', json={'resource_ids': resolved_resource_ids})
 
     def add_readers(self, study: 'str | ValidationStudy', readers: list[dict[str, str]]) -> None:
         """Add readers to a validation study.

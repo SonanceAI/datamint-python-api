@@ -192,3 +192,56 @@ def test_inference_stream_disables_idle_read_timeout_and_wait_enforces_deadline(
 
     assert seen_timeouts[0]["read"] is None
     assert seen_timeouts[1]["read"] == pytest.approx(5.0)
+
+
+def test_inference_methods_accept_resource_objects_and_reject_conflicts(
+    api_config: ApiConfig,
+    api_ids,
+    sample_resource: dict,
+    make_client,
+    decoded_path,
+    json_body,
+) -> None:
+    from datamint.entities.resource import Resource
+
+    res = Resource(**sample_resource)
+    sent: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = decoded_path(request)
+        if request.method == "POST" and path.startswith("/datamint/api/v1/model-inference"):
+            sent.append((path, json_body(request)))
+            return httpx.Response(202, json={"job_id": api_ids.resource_id})
+        if request.method == "GET" and path == f"/datamint/api/v1/model-inference/status/{api_ids.resource_id}":
+            return httpx.Response(
+                200,
+                json={"job_id": api_ids.resource_id, "status": "queued", "model_name": "my-model"},
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    with make_client(handler) as client:
+        inference_api = InferenceApi(api_config, client=client)
+
+        inference_api.submit("my-model", resource=res)
+        inference_api.submit("my-model", resources=[res, api_ids.resource_id_2])
+        inference_api.predict_image("my-model", resource=res)
+        inference_api.predict_frame("my-model", 0, resource=res)
+        inference_api.predict_slice("my-model", 1, "axial", resource=res)
+        inference_api.predict_volume("my-model", resource=res)
+        inference_api.predict_image("my-model", resource_id=api_ids.resource_id)
+
+        with pytest.raises(ValueError, match="not both"):
+            inference_api.predict_image("my-model", resource=res, resource_id=api_ids.resource_id)
+        with pytest.raises(ValueError, match="not both"):
+            inference_api.submit("my-model", resources=[res], resource_ids=[api_ids.resource_id])
+
+    base = "/datamint/api/v1/model-inference"
+    assert [(p, b.get("resource_id"), b.get("resource_ids")) for p, b in sent] == [
+        (base, api_ids.resource_id, None),
+        (base, None, [api_ids.resource_id, api_ids.resource_id_2]),
+        (f"{base}/predict-image", api_ids.resource_id, None),
+        (f"{base}/predict-frame", api_ids.resource_id, None),
+        (f"{base}/predict-slice", api_ids.resource_id, None),
+        (f"{base}/predict-volume", api_ids.resource_id, None),
+        (f"{base}/predict-image", api_ids.resource_id, None),
+    ]

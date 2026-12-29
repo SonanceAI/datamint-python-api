@@ -274,7 +274,7 @@ class Evaluator:
                 job = predict_fn(
                     model_name=version.name,
                     model_version=int(version.version),
-                    resource_id=resource.id,
+                    resource=resource,
                     save_results=save_results,
                     params=resolved.config or None,
                 )

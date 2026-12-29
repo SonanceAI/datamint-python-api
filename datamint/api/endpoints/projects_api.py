@@ -70,6 +70,7 @@ class ProjectsApi(CRUDEntityApi[Project]):
                two_up_display: bool = False,
                segmentation_spec: Literal['single_label', 'multi_label'] = 'single_label',
                *,
+               resources: Sequence[str | Resource] | None = None,
                return_entity: Literal[True] = True,
                exists_ok: bool = False
                ) -> Project: ...
@@ -83,6 +84,7 @@ class ProjectsApi(CRUDEntityApi[Project]):
                two_up_display: bool = False,
                segmentation_spec: Literal['single_label', 'multi_label'] = 'single_label',
                *,
+               resources: Sequence[str | Resource] | None = None,
                return_entity: Literal[False],
                exists_ok: bool = False
                ) -> str: ...
@@ -95,6 +97,7 @@ class ProjectsApi(CRUDEntityApi[Project]):
                two_up_display: bool = False,
                segmentation_spec: Literal['single_label', 'multi_label'] = 'single_label',
                *,
+               resources: Sequence[str | Resource] | None = None,
                return_entity: bool = True,
                exists_ok: bool = False
                ) -> str | Project:
@@ -103,7 +106,8 @@ class ProjectsApi(CRUDEntityApi[Project]):
         Args:
             name: The name of the project.
             description: The description of the project.
-            resource_ids: The list of resource ids to be included in the project.
+            resource_ids: Legacy alias for ``resources`` (list of resource ID strings).
+            resources: Optional sequence of resource IDs or ``Resource`` instances to include.
             is_active_learning: Whether the project is an active learning project or not.
             two_up_display: Allow annotators to display multiple resources for annotation.
             return_entity: Whether to return the created Project instance or just its ID.
@@ -114,20 +118,25 @@ class ProjectsApi(CRUDEntityApi[Project]):
         Returns:
             The id of the created project.
         """
+        resolved_resource_ids = self._resolve_entity_ids_arg(
+            resources,
+            resource_ids,
+            entities_name='resources',
+            ids_name='resource_ids',
+        ) or []
         proj = self.get_by_name(name, include_archived=True)
         if proj is not None:
             if exists_ok:
                 return proj if return_entity else proj.id
             else:
                 raise EntityAlreadyExistsError(entity_type='Project', params={'name': name})
-        resource_ids = resource_ids or []
 
         project_data = {'name': name,
                         'is_active_learning': is_active_learning,
-                        'resource_ids': resource_ids,
+                        'resource_ids': resolved_resource_ids,
                         "segmentationData": {"segmentationValueType": segmentation_spec, "definitions": []},
                         'annotation_set': {
-                            "resource_ids": resource_ids,
+                            "resource_ids": resolved_resource_ids,
                             "annotations": [],
                         },
                         "two_up_display": two_up_display,

@@ -27,7 +27,7 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
     @overload
     def create(self,
                name: str,
-               resource_ids: list[str],
+               resource_ids: list[str] | None = None,
                description: str | None = None,
                annotations: list[dict] | None = None,
                annotators: list[dict] | None = None,
@@ -41,6 +41,7 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
                viewable_ai_segmentations: list[str] | None = None,
                editable_ai_segmentations: list[str] | None = None,
                *,
+               resources: 'Sequence[str | Resource] | None' = None,
                return_entity: Literal[True] = True,
                exists_ok: bool = False
                ) -> AnnotationWorklist: ...
@@ -48,7 +49,7 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
     @overload
     def create(self,
                name: str,
-               resource_ids: list[str],
+               resource_ids: list[str] | None = None,
                description: str | None = None,
                annotations: list[dict] | None = None,
                annotators: list[dict] | None = None,
@@ -62,6 +63,7 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
                viewable_ai_segmentations: list[str] | None = None,
                editable_ai_segmentations: list[str] | None = None,
                *,
+               resources: 'Sequence[str | Resource] | None' = None,
                return_entity: Literal[False],
                exists_ok: bool = False
                ) -> str: ...
@@ -69,7 +71,7 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
     @override
     def create(self,
                name: str,
-               resource_ids: list[str],
+               resource_ids: list[str] | None = None,
                description: str | None = None,
                annotations: list[dict] | None = None,
                annotators: list[dict] | None = None,
@@ -83,6 +85,7 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
                viewable_ai_segmentations: list[str] | None = None,
                editable_ai_segmentations: list[str] | None = None,
                *,
+               resources: 'Sequence[str | Resource] | None' = None,
                return_entity: bool = True,
                exists_ok: bool = False,
                ) -> str | AnnotationWorklist:
@@ -90,7 +93,8 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
 
         Args:
             name: Name of the annotation worklist.
-            resource_ids: List of resource IDs to include.
+            resource_ids: Legacy alias for ``resources`` (list of resource ID strings).
+            resources: Sequence of resource IDs or ``Resource`` instances to include.
             description: Optional description.
             annotations: Optional list of annotation spec dicts. Each dict should have:
                 - ``type`` (required): annotation type enum.
@@ -119,7 +123,15 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
         Returns:
             The ID of the created annotation set.
         """
-        payload: dict = {'name': name, 'resource_ids': resource_ids}
+        resolved_resource_ids = self._resolve_entity_ids_arg(
+            resources,
+            resource_ids,
+            entities_name='resources',
+            ids_name='resource_ids',
+            required=True,
+            method_name='create',
+        )
+        payload: dict = {'name': name, 'resource_ids': resolved_resource_ids}
         if description is not None:
             payload['description'] = description
         if annotations is not None:
@@ -608,13 +620,18 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
         worklist_id: str | None = None,
         resource_ids_to_add: list[str] | None = None,
         resource_ids_to_delete: list[str] | None = None,
+        *,
+        resources_to_add: 'Sequence[str | Resource] | None' = None,
+        resources_to_delete: 'Sequence[str | Resource] | None' = None,
     ) -> dict:
         """Add or remove resources from a worklist.
 
         Args:
             worklist_id: The annotation worklist ID.
-            resource_ids_to_add: Optional list of resource IDs to add.
-            resource_ids_to_delete: Optional list of resource IDs to delete.
+            resource_ids_to_add: Legacy alias for ``resources_to_add`` (list of resource ID strings).
+            resource_ids_to_delete: Legacy alias for ``resources_to_delete`` (list of resource ID strings).
+            resources_to_add: Optional sequence of resource IDs or ``Resource`` instances to add.
+            resources_to_delete: Optional sequence of resource IDs or ``Resource`` instances to delete.
 
         Returns:
             Response dict with updated worklist info.
@@ -622,11 +639,24 @@ class AnnotationWorklistApi(CreatableEntityApi[AnnotationWorklist],
         if worklist_id is None:
             raise TypeError("update_resources() missing required argument: 'worklist_id'")
 
+        resolved_to_add = self._resolve_entity_ids_arg(
+            resources_to_add,
+            resource_ids_to_add,
+            entities_name='resources_to_add',
+            ids_name='resource_ids_to_add',
+        )
+        resolved_to_delete = self._resolve_entity_ids_arg(
+            resources_to_delete,
+            resource_ids_to_delete,
+            entities_name='resources_to_delete',
+            ids_name='resource_ids_to_delete',
+        )
+
         payload: dict = {}
-        if resource_ids_to_add is not None:
-            payload['resource_ids_to_add'] = resource_ids_to_add
-        if resource_ids_to_delete is not None:
-            payload['resource_ids_to_delete'] = resource_ids_to_delete
+        if resolved_to_add is not None:
+            payload['resource_ids_to_add'] = resolved_to_add
+        if resolved_to_delete is not None:
+            payload['resource_ids_to_delete'] = resolved_to_delete
         return self._make_entity_request('POST', worklist_id, 'resources',
                                          json=payload).json()
 

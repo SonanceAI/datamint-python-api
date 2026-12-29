@@ -58,6 +58,99 @@ class EntityBaseApi(BaseApi, Generic[T]):
     def _entid(entity: BaseEntity | str) -> str:
         return entity if isinstance(entity, str) else entity.id
 
+    @overload
+    @staticmethod
+    def _resolve_entity_id_arg(
+        entity: BaseEntity | str | None,
+        entity_id: str | None,
+        *,
+        entity_name: str,
+        id_name: str,
+        required: Literal[True],
+        method_name: str | None = None,
+    ) -> str: ...
+
+    @overload
+    @staticmethod
+    def _resolve_entity_id_arg(
+        entity: BaseEntity | str | None,
+        entity_id: str | None,
+        *,
+        entity_name: str,
+        id_name: str,
+        required: Literal[False] = False,
+        method_name: str | None = None,
+    ) -> str | None: ...
+
+    @staticmethod
+    def _resolve_entity_id_arg(
+        entity: BaseEntity | str | None,
+        entity_id: str | None,
+        *,
+        entity_name: str,
+        id_name: str,
+        required: bool = False,
+        method_name: str | None = None,
+    ) -> str | None:
+        """Resolve a mutually exclusive ``(entity, entity_id)`` pair to an ID string."""
+        if entity is not None and entity_id is not None:
+            raise ValueError(f"Pass either '{entity_name}' or '{id_name}', not both.")
+        value = entity if entity is not None else entity_id
+        if value is None:
+            if required:
+                prefix = f"{method_name}() " if method_name else ""
+                raise TypeError(f"{prefix}missing required argument: '{entity_name}' (or '{id_name}')")
+            return None
+        return EntityBaseApi._entid(value)
+
+    @overload
+    @staticmethod
+    def _resolve_entity_ids_arg(
+        entities: Sequence[BaseEntity | str] | None,
+        entity_ids: Sequence[str] | None,
+        *,
+        entities_name: str,
+        ids_name: str,
+        required: Literal[True],
+        method_name: str | None = None,
+    ) -> list[str]: ...
+
+    @overload
+    @staticmethod
+    def _resolve_entity_ids_arg(
+        entities: Sequence[BaseEntity | str] | None,
+        entity_ids: Sequence[str] | None,
+        *,
+        entities_name: str,
+        ids_name: str,
+        required: Literal[False] = False,
+        method_name: str | None = None,
+    ) -> list[str] | None: ...
+
+    @staticmethod
+    def _resolve_entity_ids_arg(
+        entities: Sequence[BaseEntity | str] | None,
+        entity_ids: Sequence[str] | None,
+        *,
+        entities_name: str,
+        ids_name: str,
+        required: bool = False,
+        method_name: str | None = None,
+    ) -> list[str] | None:
+        """Resolve a mutually exclusive ``(entities, entity_ids)`` pair to a list of ID strings."""
+        if entities is not None and entity_ids is not None:
+            raise ValueError(f"Pass either '{entities_name}' or '{ids_name}', not both.")
+        value = entities if entities is not None else entity_ids
+        if value is None:
+            if required:
+                prefix = f"{method_name}() " if method_name else ""
+                raise TypeError(f"{prefix}missing required argument: '{entities_name}' (or '{ids_name}')")
+            return None
+        if isinstance(value, (str, bytes, BaseEntity)):
+            arg_name = entities_name if entities is not None else ids_name
+            raise TypeError(f"'{arg_name}' must be a sequence of IDs or entities, not {type(value).__name__}.")
+        return [EntityBaseApi._entid(item) for item in value]
+
     def _validate_entity_id(self, entity_id: str) -> None:
         self._validate_uuid(entity_id)
 
